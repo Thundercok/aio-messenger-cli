@@ -16,6 +16,19 @@ if [[ "${1:-}" == "--stop" ]]; then
   exit 0
 fi
 
+# Fail early with a clear message if a local piece is missing (see README, Setup).
+missing=()
+[[ -x "$BRIDGE/synapse-venv/bin/python" ]] || missing+=("bridge/synapse-venv (Synapse virtualenv)")
+[[ -f "$BRIDGE/synapse/homeserver.yaml" ]] || missing+=("bridge/synapse/homeserver.yaml")
+[[ -x "$BRIDGE/bin/mautrix-meta" ]] || missing+=("bridge/bin/mautrix-meta")
+[[ -f "$BRIDGE/meta/config.yaml" ]] || missing+=("bridge/meta/config.yaml")
+command -v cargo >/dev/null 2>&1 || [[ -x "$TUI_BIN" ]] || missing+=("cargo (to build the TUI)")
+if (( ${#missing} )); then
+  echo "aio-messenger: missing:" >&2
+  printf '  - %s\n' "${missing[@]}" >&2
+  exit 1
+fi
+
 if ! curl -sf --noproxy '*' http://127.0.0.1:8008/_matrix/client/versions >/dev/null 2>&1; then
   # Run from bridge/synapse: the log config's file name is relative.
   (cd "$BRIDGE/synapse" && nohup "$BRIDGE/synapse-venv/bin/python" -m synapse.app.homeserver \
