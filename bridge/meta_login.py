@@ -47,7 +47,7 @@ def token():
         with open(SESSION) as f:
             return json.load(f)["access_token"]
     except (OSError, ValueError, KeyError):
-        raise LoginError(f"no Matrix session at {SESSION}; log in once with the TUI first")
+        raise LoginError(f"no Matrix session at {SESSION}; log in once with iamb (profile 'messenger'), see README")
 
 
 def api(method, path, body=None):
