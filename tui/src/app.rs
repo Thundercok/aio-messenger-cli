@@ -77,6 +77,11 @@ pub struct App {
     pub status: String,
     /// Set in `--direct` mode: Messenger through the connector, and no Matrix at all.
     pub direct: Option<Direct>,
+    /// Largest useful `scroll_from_bottom` for the chat as last drawn.
+    pub max_scroll: std::cell::Cell<u16>,
+    /// The terminal has focus (from focus events; true when the terminal sends none).
+    pub focused: bool,
+    bell: bool,
 }
 
 impl Drop for App {
@@ -150,6 +155,9 @@ impl App {
             scroll_from_bottom: 0,
             status: "Loading chats…".into(),
             direct: None,
+            max_scroll: std::cell::Cell::new(u16::MAX),
+            focused: true,
+            bell: false,
         }
     }
 
@@ -730,8 +738,59 @@ impl App {
                          `aio-messenger --direct login --replace`, then start again"
                 .into(),
             "/o" | "/open" | "/img" | "/s" | "/save" => {
-                "Opening or saving media is not available in direct mode yet".into()
+                let open = matches!(cmd, "/o" | "/open" | "/img");
+                let ev = if open {
+                    self.latest_media(true).or_else(|| self.latest_media(false))
+                } else {
+                    self.latest_media(false)
+                };
+                match ev.and_then(|e| e.url.clone().map(|u| (u, e.body.clone()))) {
+                    None => "No media with a link in this chat".into(),
+                    Some(_) if !self.session.allow_media_download() => {
+                        WORK_CLIENT_DISK_ERR.into()
+                    }
+                    Some((url, name)) => {
+                        let tx = self.tx.clone();
+                        std::thread::spawn(move || {
+                            let msg = match direct::fetch_media(&url, &name) {
+                                Ok(path) => {
+                                    if open {
+                                        open_path(&path);
+                                    }
+                                    format!("Saved {}", path.display())
+                                }
+                                Err(e) => format!("Not saved: {e}"),
+                            };
+                            let _ = tx.send(UiEvent::Status(msg));
+                        });
+                        "Downloading…".into()
+                    }
+                }
             }
+            "/retry" => {
+                let Some(rid) = self.current_room.clone() else {
+                    return true;
+                };
+                let id = ConversationId(rid.clone());
+                let d = self.direct.as_mut().expect("direct mode");
+                let res = d.retry(&id);
+                self.project_messages(&id);
+                match res {
+                    Ok(()) => {
+                        self.record_send(&rid);
+                        "Sending again…".into()
+                    }
+                    Err(e) => format!("Not sent: {e}"),
+                }
+            }
+            "/more" => match self.direct.as_mut().expect("direct mode").load_more_conversations() {
+                Ok(()) => "Loading older chats…".into(),
+                Err(e) => format!("Cannot load more chats: {e}"),
+            },
+            "/reconnect" => match self.direct.as_mut().expect("direct mode").reconnect() {
+                Ok(_) => "Starting the Messenger connector again…".into(),
+                Err(e) => format!("Not restarted: {e}"),
+            },
             "/p" | "/paste" | "/send" => "Sending files is not available in direct mode yet".into(),
             "/status" | "/metrics" => {
                 let d = self.direct.as_ref().expect("direct mode");
@@ -749,8 +808,9 @@ impl App {
                     Err(e) => direct_error_text(&e),
                 }
             }
-            "/help" | "/?" => "direct · /older history · /status timings · /all /m filter · \
-                               /lines N · /r refresh · ^O pick · ^F full · /q"
+            "/help" | "/?" => "direct · /older /more history · /retry · /reconnect · /o open \
+                               /s save media · /status · /all /m filter · /lines N · /r \
+                               refresh · ^O pick · ^F full · /q"
                 .into(),
             _ => return false,
         };
@@ -843,6 +903,18 @@ impl App {
                 }) => {
                     self.status = format!("Not sent: {error}");
                     touched.push(conversation);
+                }
+                AppEvent::Incoming(c) => {
+                    let here = self.current_room.as_deref() == Some(c.0.as_str());
+                    if !here || !self.focused {
+                        self.bell = bell_enabled();
+                    }
+                }
+                AppEvent::Restarting(wait) => {
+                    self.status = format!(
+                        "Messenger connector stopped; starting it again in {} s (/reconnect now)",
+                        wait.as_secs().max(1)
+                    );
                 }
                 AppEvent::Error(e) => {
                     if e == AppError::ConnectorExited {
@@ -949,10 +1021,39 @@ impl App {
                 r.last_ts = r.last_ts.max(latest);
             }
         }
+        // The scroll position is left alone: someone reading older messages is not pulled
+        // back to the bottom by a new one or by an older page arriving. Switching chats
+        // resets it (select_index).
         self.messages.insert(id.0.clone(), events);
-        if self.current_room.as_deref() == Some(id.0.as_str()) {
-            self.scroll_from_bottom = 0;
+    }
+
+    /// Scrolls toward older messages. At the top of a direct-mode chat the next older page
+    /// is asked for, so reading back needs no `/older`.
+    pub fn scroll_up(&mut self, n: u16) {
+        let max = self.max_scroll.get();
+        let at_top = self.scroll_from_bottom >= max;
+        self.scroll_from_bottom = self.scroll_from_bottom.saturating_add(n).min(max);
+        if !at_top {
+            return;
         }
+        let rid = self.current_room.clone();
+        if let (Some(d), Some(rid)) = (self.direct.as_mut(), rid) {
+            if let Ok(true) = d.load_older(&ConversationId(rid)) {
+                self.status = "Loading older messages…".into();
+            }
+        }
+    }
+
+    pub fn scroll_down(&mut self, n: u16) {
+        self.scroll_from_bottom = self
+            .scroll_from_bottom
+            .min(self.max_scroll.get())
+            .saturating_sub(n);
+    }
+
+    /// Whether a terminal bell is owed; clears it.
+    pub fn take_bell(&mut self) -> bool {
+        std::mem::take(&mut self.bell)
     }
 
     // --- Input editing (with readline shortcuts) ---
@@ -1045,6 +1146,21 @@ impl App {
         self.input.drain(..self.cursor_byte);
         self.cursor_byte = 0;
     }
+}
+
+/// `AIO_BELL=0` turns the bell for incoming messages off.
+fn bell_enabled() -> bool {
+    std::env::var("AIO_BELL").map_or(true, |v| v != "0")
+}
+
+fn open_path(path: &std::path::Path) {
+    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    let _ = std::process::Command::new(opener)
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
 }
 
 fn connection_text(s: &ConnectionStatus) -> String {
@@ -1257,8 +1373,10 @@ done
         // Matrix-only commands are refused, and what follows /login is never echoed.
         app.execute_input("/login c_user=1; xs=secret".into(), false);
         assert!(!app.status.contains("secret"));
-        app.execute_input("/o".into(), false);
+        app.execute_input("/p".into(), false);
         assert!(app.status.contains("not available in direct mode"));
+        app.execute_input("/o".into(), false);
+        assert!(app.status.contains("No media"), "{}", app.status);
         app.execute_input("/status".into(), false);
         assert!(app.status.contains("send.ack n=1"), "{}", app.status);
         assert!(app.status.contains("startup.first_list n=1"), "{}", app.status);
@@ -1268,5 +1386,37 @@ done
         assert!(app.rx.try_recv().is_err());
         assert!(app.frecency.contains_key("222"));
         drop(app);
+    }
+
+    #[test]
+    fn scrolling_is_clamped_and_kept_when_messages_arrive() {
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let session = Arc::new(SessionContext::new(
+            "direct:".into(),
+            direct::ME.into(),
+            SecretString::new(String::new()),
+            false,
+            false,
+        ));
+        let mut app = App::new_direct(
+            session,
+            true,
+            None,
+            PlatformFilter::All,
+            DEFAULT_INLINE_LINES,
+            Direct::with(None, rx),
+        );
+        app.current_room = Some("1".into());
+        app.max_scroll.set(10);
+        app.scroll_up(4);
+        app.scroll_up(8);
+        assert_eq!(app.scroll_from_bottom, 10, "not past the top");
+        app.project_messages(&ConversationId("1".into()));
+        assert_eq!(app.scroll_from_bottom, 10, "a new message does not pull the view down");
+        app.max_scroll.set(6);
+        app.scroll_down(2);
+        assert_eq!(app.scroll_from_bottom, 4, "down counts from the real top");
+        app.scroll_down(9);
+        assert_eq!(app.scroll_from_bottom, 0);
     }
 }

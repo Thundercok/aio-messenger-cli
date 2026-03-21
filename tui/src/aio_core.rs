@@ -139,6 +139,12 @@ pub struct Message {
     pub timestamp_ms: i64,
     pub content: MessageContent,
     pub delivery: Delivery,
+    /// The message this one answers.
+    pub reply_to: Option<MessageId>,
+    /// Edited after sending; `content` holds the current version.
+    pub edited: bool,
+    /// One reaction per person: (who, emoji).
+    pub reactions: Vec<(String, String)>,
 }
 
 /// What a connector reports. Snapshots replace metadata; message events merge.
@@ -172,6 +178,13 @@ pub enum ConnectorEvent {
         local: LocalId,
         error: String,
     },
+    /// `actor` reacted with `emoji`, replacing their earlier reaction to that message.
+    Reaction {
+        conversation: ConversationId,
+        message: MessageId,
+        actor: String,
+        emoji: String,
+    },
 }
 
 /// What the core asks a connector to do. Answers come back as `ConnectorEvent`s.
@@ -190,6 +203,10 @@ pub enum Command {
         local: LocalId,
         content: MessageContent,
     },
+    /// Conversations older than the ones listed.
+    LoadMoreConversations {
+        account: AccountId,
+    },
 }
 
 /// What changed, so the UI redraws only that.
@@ -207,6 +224,13 @@ pub enum CoreError {
 }
 
 const METRIC_WINDOW: usize = 256;
+/// How far apart a failed local copy and the server's echo of it may be.
+const FAILED_COPY_WINDOW_MS: i64 = 5 * 60 * 1000;
+
+/// Text as compared between a local message and the server's copy.
+pub fn normalized(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
 
 /// Latency samples and counters, kept in memory and bounded.
 #[derive(Default, Debug)]
@@ -272,6 +296,9 @@ struct ConvState {
     messages: Vec<Message>,
     ids: HashSet<MessageId>,
     history_loaded: bool,
+    /// Cached, but messages may have been missed while the connection was down: the next
+    /// open asks for the newest page again and merges it.
+    stale: bool,
     reached_start: bool,
     last_access: u64,
 }
@@ -283,8 +310,48 @@ impl ConvState {
             messages: Vec::new(),
             ids: HashSet::new(),
             history_loaded: false,
+            stale: false,
             reached_start: false,
             last_access: 0,
+        }
+    }
+
+    /// A message seen again: an edit or unsend replaces what is shown; the same content is
+    /// a duplicate. Returns true when something changed.
+    fn update(&mut self, msg: &Message) -> bool {
+        let Some(m) = self.messages.iter_mut().find(|m| m.id == msg.id) else {
+            return false;
+        };
+        if m.content == msg.content && m.edited == msg.edited {
+            return false;
+        }
+        m.content = msg.content.clone();
+        m.edited |= msg.edited;
+        if msg.reply_to.is_some() {
+            m.reply_to = msg.reply_to.clone();
+        }
+        true
+    }
+
+    /// Our own message arrived from the server while a copy of it is shown as failed (the
+    /// connection dropped before the confirmation): the failed copy goes.
+    fn drop_failed_copy(&mut self, msg: &Message) -> bool {
+        let MessageContent::Text(text) = &msg.content else {
+            return false;
+        };
+        let want = normalized(text);
+        let pos = self.messages.iter().position(|m| {
+            matches!(m.delivery, Delivery::Failed(_))
+                && (msg.timestamp_ms - m.timestamp_ms).abs() <= FAILED_COPY_WINDOW_MS
+                && matches!(&m.content, MessageContent::Text(t) if normalized(t) == want)
+        });
+        match pos {
+            Some(i) => {
+                let m = self.messages.remove(i);
+                self.ids.remove(&m.id);
+                true
+            }
+            None => false,
         }
     }
 
@@ -403,7 +470,7 @@ impl Store {
         conv.last_access = clock;
         conv.meta.unread_count = 0;
         self.active = Some(id.clone());
-        if conv.history_loaded {
+        if conv.history_loaded && !conv.stale {
             self.metrics.incr(metric::HISTORY_CACHE_HIT);
             return Ok(None);
         }
@@ -465,6 +532,9 @@ impl Store {
             timestamp_ms: now_ms,
             content: content.clone(),
             delivery: Delivery::Pending(local),
+            reply_to: None,
+            edited: false,
+            reactions: Vec::new(),
         });
         self.pending_sends.insert(local, (id.clone(), now));
         Ok((
@@ -475,6 +545,64 @@ impl Store {
             },
             Change::Messages(id.clone()),
         ))
+    }
+
+    /// The connector process is gone: its answers will never come. Pending sends fail
+    /// (they may or may not have gone out) and outstanding requests are forgotten, so a
+    /// restarted connector is asked again instead of the view waiting forever.
+    pub fn connector_lost(&mut self, why: &str) -> Vec<Change> {
+        let mut changes = Vec::new();
+        for (local, (conv_id, _)) in self.pending_sends.drain() {
+            if let Some(conv) = self.conversations.get_mut(&conv_id) {
+                let lid = MessageId::local(local);
+                if let Some(m) = conv.messages.iter_mut().find(|m| m.id == lid) {
+                    m.delivery = Delivery::Failed(why.to_owned());
+                    changes.push(Change::Messages(conv_id.clone()));
+                }
+            }
+        }
+        self.history_inflight.clear();
+        self.conversations_inflight.clear();
+        for c in self.conversations.values_mut() {
+            if c.history_loaded {
+                c.stale = true;
+            }
+        }
+        changes
+    }
+
+    /// The connection came back after a gap. Cached conversations may have missed
+    /// messages: they are refreshed when next opened, the active one at once.
+    pub fn reconnected(&mut self, now: Instant) -> Option<Command> {
+        for c in self.conversations.values_mut() {
+            if c.history_loaded {
+                c.stale = true;
+            }
+        }
+        let id = self.active.clone()?;
+        let conv = self.conversations.get(&id)?;
+        if !conv.history_loaded || self.history_inflight.contains_key(&id) {
+            return None;
+        }
+        self.history_inflight.insert(id.clone(), now);
+        Some(Command::LoadHistory {
+            conversation: id,
+            before_ms: None,
+            limit: self.history_page,
+        })
+    }
+
+    /// The newest failed message of ours in `id`, taken out of the view so it can be sent
+    /// again.
+    pub fn take_last_failed(&mut self, id: &ConversationId) -> Option<MessageContent> {
+        let conv = self.conversations.get_mut(id)?;
+        let pos = conv
+            .messages
+            .iter()
+            .rposition(|m| m.from_me && matches!(m.delivery, Delivery::Failed(_)))?;
+        let m = conv.messages.remove(pos);
+        conv.ids.remove(&m.id);
+        Some(m.content)
     }
 
     pub fn apply(&mut self, event: ConnectorEvent, now: Instant) -> Vec<Change> {
@@ -533,6 +661,7 @@ impl Store {
                     }
                 }
                 conv.history_loaded = true;
+                conv.stale = false;
                 conv.reached_start |= reached_start;
                 self.evict();
                 vec![Change::Messages(conversation), Change::ConversationList]
@@ -544,10 +673,17 @@ impl Store {
                     return vec![];
                 };
                 let from_me = msg.from_me;
-                if !conv.insert(msg) {
+                if conv.ids.contains(&msg.id) {
+                    if conv.update(&msg) {
+                        return vec![Change::Messages(id)];
+                    }
                     self.metrics.incr(metric::DUPLICATE_EVENTS);
                     return vec![];
                 }
+                if from_me {
+                    conv.drop_failed_copy(&msg);
+                }
+                conv.insert(msg);
                 if !from_me && !is_active {
                     conv.meta.unread_count += 1;
                 }
@@ -590,6 +726,26 @@ impl Store {
                 let lid = MessageId::local(local);
                 if let Some(m) = conv.messages.iter_mut().find(|m| m.id == lid) {
                     m.delivery = Delivery::Failed(error);
+                }
+                vec![Change::Messages(conversation)]
+            }
+            ConnectorEvent::Reaction {
+                conversation,
+                message,
+                actor,
+                emoji,
+            } => {
+                let Some(m) = self
+                    .conversations
+                    .get_mut(&conversation)
+                    .and_then(|c| c.messages.iter_mut().find(|m| m.id == message))
+                else {
+                    return vec![];
+                };
+                match m.reactions.iter_mut().find(|(a, _)| *a == actor) {
+                    Some((_, e)) if *e == emoji => return vec![],
+                    Some((_, e)) => *e = emoji,
+                    None => m.reactions.push((actor, emoji)),
                 }
                 vec![Change::Messages(conversation)]
             }
@@ -676,6 +832,9 @@ mod tests {
             timestamp_ms: ts,
             content: MessageContent::Text(id.into()),
             delivery: Delivery::Sent,
+            reply_to: None,
+            edited: false,
+            reactions: Vec::new(),
         }
     }
 
@@ -975,5 +1134,120 @@ mod tests {
             m.record("y", Duration::from_millis(1));
         }
         assert_eq!(m.summary("y").unwrap().count, METRIC_WINDOW);
+    }
+
+    fn loaded(s: &mut Store, c: &str, msgs: Vec<Message>, t: Instant) {
+        let id = ConversationId(c.into());
+        let _ = s.open(&id, t);
+        s.apply(
+            ConnectorEvent::History {
+                conversation: id,
+                messages: msgs,
+                reached_start: true,
+            },
+            t,
+        );
+    }
+
+    #[test]
+    fn an_edit_replaces_the_shown_text_and_counts_no_unread() {
+        let (mut s, t) = store_with(vec![conv("a", 1)]);
+        loaded(&mut s, "a", vec![msg("a", "m1", 1, false)], t);
+        let mut e = msg("a", "m1", 1, false);
+        e.content = MessageContent::Text("fixed".into());
+        e.edited = true;
+        assert_eq!(s.apply(ConnectorEvent::Received(e.clone()), t), vec![Change::Messages(ConversationId("a".into()))]);
+        let m = &s.messages(&ConversationId("a".into()))[0];
+        assert!(m.edited && m.content == MessageContent::Text("fixed".into()));
+        assert_eq!(s.messages(&ConversationId("a".into())).len(), 1);
+        assert!(s.apply(ConnectorEvent::Received(e), t).is_empty(), "same edit twice");
+    }
+
+    #[test]
+    fn reactions_are_one_per_person() {
+        let (mut s, t) = store_with(vec![conv("a", 1)]);
+        loaded(&mut s, "a", vec![msg("a", "m1", 1, false)], t);
+        let react = |who: &str, e: &str| ConnectorEvent::Reaction {
+            conversation: ConversationId("a".into()),
+            message: MessageId("m1".into()),
+            actor: who.into(),
+            emoji: e.into(),
+        };
+        assert!(!s.apply(react("1", "❤"), t).is_empty());
+        assert!(!s.apply(react("2", "❤"), t).is_empty());
+        assert!(!s.apply(react("1", "😆"), t).is_empty());
+        assert!(s.apply(react("1", "😆"), t).is_empty());
+        let r = &s.messages(&ConversationId("a".into()))[0].reactions;
+        assert_eq!(r, &vec![("1".to_string(), "😆".to_string()), ("2".to_string(), "❤".to_string())]);
+        // A reaction to a message not loaded is dropped, not an error.
+        assert!(s
+            .apply(
+                ConnectorEvent::Reaction {
+                    conversation: ConversationId("a".into()),
+                    message: MessageId("nope".into()),
+                    actor: "1".into(),
+                    emoji: "👍".into(),
+                },
+                t
+            )
+            .is_empty());
+    }
+
+    #[test]
+    fn a_lost_connector_fails_pending_sends_and_forgets_requests() {
+        let (mut s, t) = store_with(vec![conv("a", 1), conv("b", 2)]);
+        loaded(&mut s, "a", vec![msg("a", "m1", 1, false)], t);
+        let a = ConversationId("a".into());
+        s.send(&a, MessageContent::Text("hi".into()), me(), 10, t).unwrap();
+        assert!(s.open(&ConversationId("b".into()), t).unwrap().is_some());
+        let changes = s.connector_lost("gone");
+        assert_eq!(changes, vec![Change::Messages(a.clone())]);
+        assert!(matches!(&s.messages(&a)[1].delivery, Delivery::Failed(w) if w == "gone"));
+        // The request for b was forgotten, so opening it again asks again.
+        assert!(s.open(&ConversationId("b".into()), t).unwrap().is_some());
+        // a was loaded before the loss: it is refreshed, not served from cache.
+        assert!(s.open(&a, t).unwrap().is_some());
+    }
+
+    #[test]
+    fn after_a_reconnect_the_open_chat_is_fetched_again_once() {
+        let (mut s, t) = store_with(vec![conv("a", 1), conv("b", 2)]);
+        loaded(&mut s, "b", vec![msg("b", "x", 1, false)], t);
+        loaded(&mut s, "a", vec![msg("a", "m1", 1, false)], t);
+        let cmd = s.reconnected(t);
+        assert!(matches!(&cmd, Some(Command::LoadHistory { conversation, before_ms: None, .. }) if conversation.0 == "a"), "{cmd:?}");
+        assert!(s.reconnected(t).is_none(), "already on its way");
+        // The newest page merges with what was cached.
+        s.apply(
+            ConnectorEvent::History {
+                conversation: ConversationId("a".into()),
+                messages: vec![msg("a", "m1", 1, false), msg("a", "m2", 2, false)],
+                reached_start: false,
+            },
+            t,
+        );
+        assert_eq!(ids(&s, "a"), ["m1", "m2"]);
+        // b refreshes when opened.
+        assert!(s.open(&ConversationId("b".into()), t).unwrap().is_some());
+    }
+
+    #[test]
+    fn the_servers_copy_of_a_failed_message_replaces_it_and_retry_takes_the_newest() {
+        let (mut s, t) = store_with(vec![conv("a", 1)]);
+        loaded(&mut s, "a", vec![], t);
+        let a = ConversationId("a".into());
+        s.send(&a, MessageContent::Text("hello  there".into()), me(), 1_000, t).unwrap();
+        s.connector_lost("gone");
+        let mut echo = msg("a", "mid.9", 2_000, true);
+        echo.content = MessageContent::Text("hello there".into());
+        s.apply(ConnectorEvent::Received(echo), t);
+        assert_eq!(ids(&s, "a"), ["mid.9"], "the failed copy went");
+
+        s.send(&a, MessageContent::Text("one".into()), me(), 3_000, t).unwrap();
+        s.send(&a, MessageContent::Text("two".into()), me(), 4_000, t).unwrap();
+        s.connector_lost("gone");
+        assert_eq!(s.take_last_failed(&a), Some(MessageContent::Text("two".into())));
+        assert_eq!(s.take_last_failed(&a), Some(MessageContent::Text("one".into())));
+        assert_eq!(s.take_last_failed(&a), None);
     }
 }

@@ -1,7 +1,8 @@
 use chrono::{Local, TimeZone};
 use crossterm::{
     event::{
-        self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
+        self, DisableBracketedPaste, DisableFocusChange, EnableBracketedPaste, EnableFocusChange,
+        Event, KeyCode, KeyEvent, KeyEventKind,
         KeyModifiers,
     },
     execute,
@@ -449,13 +450,24 @@ fn new_inline_terminal(lines: u16) -> io::Result<Terminal<CrosstermBackend<io::S
     )
 }
 
+/// A terminal bell for a new message the reader is not looking at (`AIO_BELL=0`: none).
+fn ring_if_owed(app: &mut App) {
+    if app.take_bell() {
+        use std::io::Write;
+        let mut out = io::stdout();
+        let _ = out.write_all(b"\x07");
+        let _ = out.flush();
+    }
+}
+
 pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
     enable_raw_mode()?;
-    execute!(io::stdout(), EnableBracketedPaste)?;
+    execute!(io::stdout(), EnableBracketedPaste, EnableFocusChange)?;
     let mut terminal = new_inline_terminal(app.inline_lines)?;
 
     let exit = loop {
         app.handle_events();
+        ring_if_owed(app);
         if let Some(rid) = &app.current_room {
             app.unread.remove(rid);
         }
@@ -491,6 +503,7 @@ pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
                             .map(|l| l.width().max(1).div_ceil(width) as u16)
                             .sum();
                         let max_scroll = total_rows.saturating_sub(msg_area.height);
+                        app.max_scroll.set(max_scroll);
                         let scroll_y =
                             max_scroll.saturating_sub(app.scroll_from_bottom.min(max_scroll));
                         let p = Paragraph::new(lines).wrap(Wrap { trim: false });
@@ -564,6 +577,11 @@ pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
 
         if event::poll(Duration::from_millis(80))? {
             let ev = event::read()?;
+            match ev {
+                Event::FocusGained => app.focused = true,
+                Event::FocusLost => app.focused = false,
+                _ => {}
+            }
             if let Event::Paste(text) = &ev {
                 app.handle_paste(text);
                 continue;
@@ -663,10 +681,10 @@ pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
                     }
                     KeyCode::Backspace => app.backspace(),
                     KeyCode::PageUp => {
-                        app.scroll_from_bottom = app.scroll_from_bottom.saturating_add(4);
+                        app.scroll_up(4);
                     }
                     KeyCode::PageDown => {
-                        app.scroll_from_bottom = app.scroll_from_bottom.saturating_sub(4);
+                        app.scroll_down(4);
                     }
                     KeyCode::End => {
                         if app.input.is_empty() {
@@ -699,7 +717,7 @@ pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
     };
 
     terminal.clear()?;
-    execute!(io::stdout(), DisableBracketedPaste)?;
+    execute!(io::stdout(), DisableBracketedPaste, DisableFocusChange)?;
     disable_raw_mode()?;
     if exit == UiExit::Quit {
         println!();
@@ -877,6 +895,7 @@ fn draw_messages(f: &mut Frame, app: &App, area: Rect) {
         .map(|l| l.width().max(1).div_ceil(width) as u16)
         .sum();
     let max_scroll = total_rows.saturating_sub(inner.height);
+    app.max_scroll.set(max_scroll);
     let scroll_y = max_scroll.saturating_sub(app.scroll_from_bottom.min(max_scroll));
     let p = Paragraph::new(lines).wrap(Wrap { trim: false });
 
@@ -962,16 +981,22 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
 pub fn run_fullscreen(app: &mut App) -> io::Result<UiExit> {
     enable_raw_mode()?;
     let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen, EnableBracketedPaste)?;
+    execute!(stdout, EnterAlternateScreen, EnableBracketedPaste, EnableFocusChange)?;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
     let exit = loop {
         app.handle_events();
+        ring_if_owed(app);
         terminal.draw(|f| draw_fullscreen(f, app))?;
 
         if event::poll(Duration::from_millis(80))? {
             let ev = event::read()?;
+            match ev {
+                Event::FocusGained => app.focused = true,
+                Event::FocusLost => app.focused = false,
+                _ => {}
+            }
             if let Event::Paste(text) = &ev {
                 app.handle_paste(text);
                 continue;
@@ -1002,12 +1027,12 @@ pub fn run_fullscreen(app: &mut App) -> io::Result<UiExit> {
                     if app.focus == Focus::Input && !app.input.is_empty() {
                         app.kill_to_start();
                     } else {
-                        app.scroll_from_bottom = app.scroll_from_bottom.saturating_add(6);
+                        app.scroll_up(6);
                     }
                     continue;
                 }
                 if key.code == KeyCode::Char('d') && ctrl {
-                    app.scroll_from_bottom = app.scroll_from_bottom.saturating_sub(6);
+                    app.scroll_down(6);
                     continue;
                 }
                 match app.focus {
@@ -1036,10 +1061,10 @@ pub fn run_fullscreen(app: &mut App) -> io::Result<UiExit> {
                             }
                         }
                         KeyCode::PageUp => {
-                            app.scroll_from_bottom = app.scroll_from_bottom.saturating_add(8);
+                            app.scroll_up(8);
                         }
                         KeyCode::PageDown => {
-                            app.scroll_from_bottom = app.scroll_from_bottom.saturating_sub(8);
+                            app.scroll_down(8);
                         }
                         KeyCode::End => {
                             app.scroll_from_bottom = 0;
@@ -1102,10 +1127,10 @@ pub fn run_fullscreen(app: &mut App) -> io::Result<UiExit> {
                             KeyCode::Left => app.move_cursor_left(),
                             KeyCode::Right => app.move_cursor_right(),
                             KeyCode::PageUp => {
-                                app.scroll_from_bottom = app.scroll_from_bottom.saturating_add(8);
+                                app.scroll_up(8);
                             }
                             KeyCode::PageDown => {
-                                app.scroll_from_bottom = app.scroll_from_bottom.saturating_sub(8);
+                                app.scroll_down(8);
                             }
                             KeyCode::End => {
                                 if app.input.is_empty() {
@@ -1125,7 +1150,7 @@ pub fn run_fullscreen(app: &mut App) -> io::Result<UiExit> {
         }
     };
 
-    execute!(terminal.backend_mut(), DisableBracketedPaste)?;
+    execute!(terminal.backend_mut(), DisableBracketedPaste, DisableFocusChange)?;
     disable_raw_mode()?;
     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
     terminal.show_cursor()?;
