@@ -138,12 +138,19 @@ pub enum WireEvent {
         error: String,
     },
     /// Someone reacted to a message. One reaction per person per message: a new one
-    /// replaces theirs.
+    /// replaces theirs, and an empty `emoji` means they took it away.
     Reaction {
         conversation: String,
         message: String,
         actor: String,
         emoji: String,
+    },
+    /// A `react`, `edit` or `unsend` was refused here or not confirmed by Messenger.
+    ActionFailed {
+        conversation: String,
+        message: String,
+        action: String,
+        error: String,
     },
 }
 
@@ -161,9 +168,32 @@ pub enum WireCommand {
         conversation: String,
         local: u64,
         content: WireContent,
+        /// Sends the text as a reply to this message.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply_to: Option<String>,
     },
     /// Older conversations than the ones listed; they arrive as `conversation_updated`.
     LoadMoreConversations,
+    /// Sets this account's reaction on a message; an empty `emoji` removes it. The result
+    /// arrives as a `reaction` event, or `action_failed`.
+    React {
+        conversation: String,
+        message: String,
+        emoji: String,
+    },
+    /// Replaces the text of one of this account's messages; arrives as `received` with
+    /// `edited`, or `action_failed`.
+    Edit {
+        conversation: String,
+        message: String,
+        text: String,
+    },
+    /// Removes one of this account's messages for everyone; arrives as `received` with
+    /// unsupported kind `unsent`, or `action_failed`.
+    Unsend {
+        conversation: String,
+        message: String,
+    },
     Shutdown,
 }
 
@@ -225,6 +255,31 @@ mod tests {
         assert_eq!(
             decode(r#"{"v":1,"cmd":"shutdown"}"#).unwrap(),
             WireCommand::Shutdown
+        );
+        assert_eq!(
+            decode(r#"{"v":1,"cmd":"send","conversation":"7","local":1,"content":{"type":"text","text":"a"}}"#)
+                .unwrap(),
+            WireCommand::Send {
+                conversation: "7".into(),
+                local: 1,
+                content: WireContent::Text { text: "a".into() },
+                reply_to: None,
+            }
+        );
+        assert_eq!(
+            decode(r#"{"v":1,"cmd":"react","conversation":"7","message":"mid.1","emoji":""}"#).unwrap(),
+            WireCommand::React {
+                conversation: "7".into(),
+                message: "mid.1".into(),
+                emoji: String::new(),
+            }
+        );
+        assert_eq!(
+            decode(r#"{"v":1,"cmd":"unsend","conversation":"7","message":"mid.1"}"#).unwrap(),
+            WireCommand::Unsend {
+                conversation: "7".into(),
+                message: "mid.1".into(),
+            }
         );
     }
 }
@@ -376,6 +431,18 @@ pub mod sample {
                 message: "mid.1".into(),
                 actor: "100".into(),
                 emoji: "❤".into(),
+            },
+            WireEvent::Reaction {
+                conversation: "222".into(),
+                message: "mid.1".into(),
+                actor: "100".into(),
+                emoji: String::new(),
+            },
+            WireEvent::ActionFailed {
+                conversation: "222".into(),
+                message: "mid.4".into(),
+                action: "edit".into(),
+                error: "Messenger did not confirm it in time; it may still apply".into(),
             },
         ]
     }

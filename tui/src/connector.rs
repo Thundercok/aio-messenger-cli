@@ -164,6 +164,12 @@ pub enum WireEvent {
         actor: String,
         emoji: String,
     },
+    ActionFailed {
+        conversation: String,
+        message: String,
+        action: String,
+        error: String,
+    },
 }
 
 /// Event names this host understands. A newer connector may send others; those are
@@ -178,6 +184,7 @@ const KNOWN_EVENTS: &[&str] = &[
     "send_confirmed",
     "send_failed",
     "reaction",
+    "action_failed",
 ];
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
@@ -194,8 +201,24 @@ pub enum WireCommand {
         conversation: String,
         local: u64,
         content: WireContent,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply_to: Option<String>,
     },
     LoadMoreConversations,
+    React {
+        conversation: String,
+        message: String,
+        emoji: String,
+    },
+    Edit {
+        conversation: String,
+        message: String,
+        text: String,
+    },
+    Unsend {
+        conversation: String,
+        message: String,
+    },
     Shutdown,
 }
 
@@ -352,12 +375,39 @@ pub fn command_to_wire(cmd: Command) -> WireCommand {
             conversation,
             local,
             content,
+            reply_to,
         } => WireCommand::Send {
             conversation: conversation.0,
             local: local.0,
             content: content_to_wire(content),
+            reply_to: reply_to.map(|m| m.0),
         },
         Command::LoadMoreConversations { .. } => WireCommand::LoadMoreConversations,
+        Command::React {
+            conversation,
+            message,
+            emoji,
+        } => WireCommand::React {
+            conversation: conversation.0,
+            message: message.0,
+            emoji,
+        },
+        Command::Edit {
+            conversation,
+            message,
+            text,
+        } => WireCommand::Edit {
+            conversation: conversation.0,
+            message: message.0,
+            text,
+        },
+        Command::Unsend {
+            conversation,
+            message,
+        } => WireCommand::Unsend {
+            conversation: conversation.0,
+            message: message.0,
+        },
     }
 }
 
@@ -486,6 +536,17 @@ impl Decoder {
                 message: MessageId(message),
                 actor,
                 emoji,
+            },
+            WireEvent::ActionFailed {
+                conversation,
+                message,
+                action,
+                error,
+            } => ConnectorEvent::ActionFailed {
+                conversation: ConversationId(conversation),
+                message: MessageId(message),
+                action,
+                error,
             },
         };
         Ok(HostEvent::Event(ev))
@@ -628,11 +689,15 @@ mod tests {
         assert!(matches!(&events[6], HostEvent::Event(ConnectorEvent::SendConfirmed { local: LocalId(7), .. })));
         assert!(matches!(&events[8], HostEvent::Event(ConnectorEvent::Status { status: ConnectionStatus::Reconnecting { attempt: 2 }, .. })));
         assert!(matches!(&events[9], HostEvent::Event(ConnectorEvent::Status { status: ConnectionStatus::AuthExpired, .. })));
-        let HostEvent::Event(ConnectorEvent::Received(edited)) = &events[events.len() - 2] else {
-            panic!("{:?}", events[events.len() - 2]);
+        let n = events.len();
+        let HostEvent::Event(ConnectorEvent::Received(edited)) = &events[n - 4] else {
+            panic!("{:?}", events[n - 4]);
         };
         assert!(edited.edited && edited.reply_to.as_ref().is_some_and(|r| r.0 == "mid.0"));
-        assert!(matches!(events.last(), Some(HostEvent::Event(ConnectorEvent::Reaction { emoji, .. })) if emoji == "❤"));
+        assert!(matches!(&events[n - 3], HostEvent::Event(ConnectorEvent::Reaction { emoji, .. }) if emoji == "❤"));
+        assert!(matches!(&events[n - 2], HostEvent::Event(ConnectorEvent::Reaction { emoji, .. }) if emoji.is_empty()));
+        assert!(matches!(events.last(), Some(HostEvent::Event(ConnectorEvent::ActionFailed { action, message, .. }))
+            if action == "edit" && message.0 == "mid.4"));
     }
 
     #[test]
@@ -764,11 +829,38 @@ mod tests {
             conversation: ConversationId("2".into()),
             local: LocalId(4),
             content: MessageContent::Text("hi".into()),
+            reply_to: None,
         });
         let line = serde_json::to_string(&Envelope { v: 1, body: &cmd }).unwrap();
         assert_eq!(
             line,
             r#"{"v":1,"cmd":"send","conversation":"2","local":4,"content":{"type":"text","text":"hi"}}"#
+        );
+        let line = |c: Command| {
+            serde_json::to_string(&Envelope { v: 1, body: &command_to_wire(c) }).unwrap()
+        };
+        let conv = || ConversationId("2".into());
+        let mid = || MessageId("mid.9".into());
+        assert_eq!(
+            line(Command::Send {
+                conversation: conv(),
+                local: LocalId(5),
+                content: MessageContent::Text("ok".into()),
+                reply_to: Some(mid()),
+            }),
+            r#"{"v":1,"cmd":"send","conversation":"2","local":5,"content":{"type":"text","text":"ok"},"reply_to":"mid.9"}"#
+        );
+        assert_eq!(
+            line(Command::React { conversation: conv(), message: mid(), emoji: "👍".into() }),
+            r#"{"v":1,"cmd":"react","conversation":"2","message":"mid.9","emoji":"👍"}"#
+        );
+        assert_eq!(
+            line(Command::Edit { conversation: conv(), message: mid(), text: "x".into() }),
+            r#"{"v":1,"cmd":"edit","conversation":"2","message":"mid.9","text":"x"}"#
+        );
+        assert_eq!(
+            line(Command::Unsend { conversation: conv(), message: mid() }),
+            r#"{"v":1,"cmd":"unsend","conversation":"2","message":"mid.9"}"#
         );
     }
 

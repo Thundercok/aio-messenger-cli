@@ -19,8 +19,11 @@ encoder generated.
 |---|---|---|
 | `load_conversations` | | `conversations` |
 | `load_history` | `conversation`, `before_ms` (optional, exclusive), `limit` | `history` |
-| `send` | `conversation`, `local` (AIO's id for the pending message), `content` | `send_confirmed` or `send_failed`, same `local` |
+| `send` | `conversation`, `local` (AIO's id for the pending message), `content`, `reply_to` (optional: the message answered) | `send_confirmed` or `send_failed`, same `local` |
 | `load_more_conversations` | | `conversation_updated` for each older conversation found |
+| `react` | `conversation`, `message`, `emoji` (empty removes this account's reaction) | `reaction` from this account, or `action_failed` |
+| `edit` | `conversation`, `message` (one of this account's), `text` | `received` with `edited`, or `action_failed` |
+| `unsend` | `conversation`, `message` (one of this account's) | `received` with `unsupported` kind `unsent`, or `action_failed` |
 | `shutdown` | | the connector emits `status disconnected` and exits 0 |
 
 AIO closes stdin and kills the process 2 s after `shutdown` if it has not exited.
@@ -37,7 +40,8 @@ AIO closes stdin and kills the process 2 s after `shutdown` if it has not exited
 | `received` | `message`: live, including the echo of our own send |
 | `send_confirmed` | `conversation`, `local`, `id` (server id), `ts_ms` |
 | `send_failed` | `conversation`, `local`, `error` |
-| `reaction` | `conversation`, `message`, `actor`, `emoji`: replaces that actor's earlier reaction |
+| `reaction` | `conversation`, `message`, `actor`, `emoji`: replaces that actor's earlier reaction; empty `emoji` removes it |
+| `action_failed` | `conversation`, `message`, `action` (`react`, `edit`, `unsend`), `error`: refused, or not confirmed within 15 s |
 
 A conversation is `id`, `title` (optional; a 1:1 chat without one is named after its peer),
 `participants` (`id`, optional `name`), `last_activity_ms`, `unread` (optional: when absent AIO

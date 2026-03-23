@@ -63,7 +63,7 @@ pub fn capabilities(encrypted: bool) -> WireCapabilities {
     WireCapabilities {
         send_text: !encrypted,
         send_attachment: false,
-        react: false,
+        react: !encrypted,
         full_history: !encrypted,
         open_marks_read: false,
     }
@@ -297,14 +297,36 @@ fn group_title(others: &[WireParticipant], members: usize) -> Option<String> {
 pub fn reactions(calls: &[&[Value]]) -> Vec<crate::wire::WireEvent> {
     calls
         .iter()
-        .filter_map(|op| ops::reaction(op))
-        .map(|r| crate::wire::WireEvent::Reaction {
-            conversation: r.thread_key,
-            message: r.message_id,
-            actor: r.actor_id,
-            emoji: r.emoji,
+        .filter_map(|op| {
+            if let Some(r) = ops::reaction(op) {
+                return Some(crate::wire::WireEvent::Reaction {
+                    conversation: r.thread_key,
+                    message: r.message_id,
+                    actor: r.actor_id,
+                    emoji: r.emoji,
+                });
+            }
+            let (conversation, message, actor) = deleted_reaction(op)?;
+            Some(crate::wire::WireEvent::Reaction {
+                conversation: conversation.into(),
+                message: message.into(),
+                actor: actor.into(),
+                emoji: String::new(),
+            })
         })
         .collect()
+}
+
+/// `deleteReaction`: thread, message, actor (field order as mautrix-meta's
+/// `LSDeleteReaction`; not yet seen on a real account here).
+fn deleted_reaction(op: &[Value]) -> Option<(&str, &str, &str)> {
+    if ops::name(op)? != "deleteReaction" {
+        return None;
+    }
+    let thread = boxed(op.get(2)?)?;
+    let message = op.get(3)?.as_str().filter(|m| m.starts_with("mid."))?;
+    let actor = boxed(op.get(4)?)?;
+    Some((thread, message, actor))
 }
 
 fn boxed(v: &Value) -> Option<&str> {

@@ -26,6 +26,14 @@ const KNOWN_MESSAGES: usize = 5_000;
 pub const HISTORY_TIMEOUT: Duration = Duration::from_secs(10);
 pub const SEND_TIMEOUT: Duration = Duration::from_secs(15);
 const SEND_LABEL: &str = "46";
+pub const ACTION_TIMEOUT: Duration = Duration::from_secs(15);
+// Task labels and payloads for reactions, edits and unsends: the field sets mautrix-meta
+// sends (pkg/messagix/socket, fc00d7b). Not yet checked against a real account here.
+const REACT_LABEL: &str = "29";
+const EDIT_LABEL: &str = "742";
+const UNSEND_LABEL: &str = "33";
+/// `ThreadSourceType` MESSENGER_INBOX_IN_THREAD.
+const IN_THREAD: i64 = 65537;
 
 #[derive(Debug, PartialEq)]
 pub struct Task {
@@ -56,6 +64,30 @@ struct InFlight {
     buffer: Vec<WireMessage>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+enum ActionKind {
+    React(String),
+    Edit(String),
+    Unsend,
+}
+
+impl ActionKind {
+    fn name(&self) -> &'static str {
+        match self {
+            ActionKind::React(_) => "react",
+            ActionKind::Edit(_) => "edit",
+            ActionKind::Unsend => "unsend",
+        }
+    }
+}
+
+struct PendingAction {
+    conversation: String,
+    message: String,
+    kind: ActionKind,
+    deadline: Instant,
+}
+
 struct PendingSend {
     conversation: String,
     local: u64,
@@ -73,6 +105,7 @@ pub struct Engine {
     queue: VecDeque<HistoryReq>,
     inflight: Option<InFlight>,
     sends: Vec<PendingSend>,
+    actions: Vec<PendingAction>,
     /// A request for older conversations waits for the history fetch in flight, so the
     /// gateway's task answers stay attributable.
     more_pending: bool,
@@ -103,10 +136,17 @@ pub fn fetch_older_threads(sync_group: u8, reference_key: i64, reference_ms: i64
     })
 }
 
-/// `LSSendMessage`'s task payload as Beirun/messenger-cli builds it (text only).
-pub fn send_task(thread_key: i64, text: &str, sync_group: u8, otid_us: i64) -> Value {
+/// `LSSendMessage`'s task payload as Beirun/messenger-cli builds it (text only); a reply
+/// adds `reply_metadata` as mautrix-meta fills it (source type 1, reply type 0).
+pub fn send_task(
+    thread_key: i64,
+    text: &str,
+    sync_group: u8,
+    otid_us: i64,
+    reply_to: Option<&str>,
+) -> Value {
     let has_links = text.contains("http://") || text.contains("https://");
-    serde_json::json!({
+    let mut task = serde_json::json!({
         "thread_id": thread_key,
         "otid": otid_us.to_string(),
         "source": 65537,
@@ -117,6 +157,28 @@ pub fn send_task(thread_key: i64, text: &str, sync_group: u8, otid_us: i64) -> V
         "text_has_links": i32::from(has_links),
         "multitab_env": 0,
         "text": text,
+    });
+    if let Some(mid) = reply_to {
+        task["reply_metadata"] = serde_json::json!({
+            "reply_source_id": mid,
+            "reply_source_type": 1,
+            "reply_type": 0,
+        });
+    }
+    task
+}
+
+/// `SendReactionTask`; an empty `emoji` removes this account's reaction.
+pub fn react_task(thread_key: i64, message: &str, actor: i64, emoji: &str, now_ms: i64) -> Value {
+    serde_json::json!({
+        "thread_key": thread_key,
+        "timestamp_ms": now_ms,
+        "message_id": message,
+        "actor_id": actor,
+        "reaction": emoji,
+        "reaction_style": null,
+        "sync_group": 1,
+        "send_attribution": IN_THREAD,
     })
 }
 
@@ -133,6 +195,7 @@ impl Engine {
             queue: VecDeque::new(),
             inflight: None,
             sends: Vec::new(),
+            actions: Vec::new(),
             more_pending: false,
             known: HashMap::new(),
             known_order: VecDeque::new(),
@@ -167,11 +230,9 @@ impl Engine {
     /// The earliest moment `tick` has something to do.
     pub fn next_deadline(&self) -> Option<Instant> {
         let h = self.inflight.as_ref().map(|f| f.deadline);
-        let s = self.sends.iter().map(|s| s.deadline).min();
-        match (h, s) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        let s = self.sends.iter().map(|s| s.deadline);
+        let a = self.actions.iter().map(|a| a.deadline);
+        h.into_iter().chain(s).chain(a).min()
     }
 
     /// A fresh snapshot of `sync_group`: learn it and return the conversation list.
@@ -204,6 +265,14 @@ impl Engine {
                 error: "connection lost before Messenger confirmed the message; it may still \
                         have been delivered"
                     .into(),
+            });
+        }
+        for a in self.actions.drain(..) {
+            out.events.push(WireEvent::ActionFailed {
+                conversation: a.conversation,
+                message: a.message,
+                action: a.kind.name().into(),
+                error: "connection lost before Messenger confirmed it; it may still apply".into(),
             });
         }
         if let Some(f) = self.inflight.take() {
@@ -243,10 +312,25 @@ impl Engine {
                     });
                 }
             }
+            WireCommand::React {
+                conversation,
+                message,
+                emoji,
+            } => self.act(conversation, message, ActionKind::React(emoji), now, wall_ms, &mut out),
+            WireCommand::Edit {
+                conversation,
+                message,
+                text,
+            } => self.act(conversation, message, ActionKind::Edit(text), now, wall_ms, &mut out),
+            WireCommand::Unsend {
+                conversation,
+                message,
+            } => self.act(conversation, message, ActionKind::Unsend, now, wall_ms, &mut out),
             WireCommand::Send {
                 conversation,
                 local,
                 content,
+                reply_to,
             } => {
                 let fail = |error: &str| WireEvent::SendFailed {
                     conversation: conversation.clone(),
@@ -274,7 +358,7 @@ impl Engine {
                         out.tasks.push(Task {
                             label: SEND_LABEL,
                             queue: key.to_string(),
-                            payload: send_task(key, text, t.sync_group, wall_us),
+                            payload: send_task(key, text, t.sync_group, wall_us, reply_to.as_deref()),
                         });
                         self.sends.push(PendingSend {
                             conversation: conversation.clone(),
@@ -319,11 +403,15 @@ impl Engine {
                     );
                 }
                 for msg in map::messages(&calls, sync_group, &self.me, &self.dir) {
+                    if matches!(&msg.content, WireContent::Unsupported { kind } if kind == "unsent") {
+                        self.confirm(&msg.id, |k| *k == ActionKind::Unsend);
+                    }
                     self.remember(&msg);
                     self.route(msg, sync_group, &mut out);
                 }
                 // An edit names only the message: place it through what was seen of it.
                 for e in calls.iter().filter_map(|op| ops::edit(op)) {
+                    self.confirm(&e.message_id, |k| matches!(k, ActionKind::Edit(_)));
                     if let Some(mut msg) = self.known.get(&e.message_id).cloned() {
                         msg.content = WireContent::Text { text: e.text };
                         msg.edited = true;
@@ -331,15 +419,114 @@ impl Engine {
                         out.events.push(WireEvent::Received { message: msg });
                     }
                 }
-                out.events.extend(map::reactions(&calls));
+                for r in map::reactions(&calls) {
+                    if let WireEvent::Reaction {
+                        message,
+                        actor,
+                        emoji,
+                        ..
+                    } = &r
+                        && *actor == self.me
+                    {
+                        self.confirm(message, |k| *k == ActionKind::React(emoji.clone()));
+                    }
+                    out.events.push(r);
+                }
             }
         }
         self.finish_history_if_ready(now, wall_ms, false, &mut out);
         out
     }
 
+    /// A reaction, edit or unsend: checked here, sent as a task, then confirmed by its echo
+    /// or failed at `ACTION_TIMEOUT`.
+    fn act(
+        &mut self,
+        conversation: String,
+        message: String,
+        kind: ActionKind,
+        now: Instant,
+        wall_ms: i64,
+        out: &mut Output,
+    ) {
+        let refuse = |error: &str| WireEvent::ActionFailed {
+            conversation: conversation.clone(),
+            message: message.clone(),
+            action: kind.name().into(),
+            error: error.into(),
+        };
+        let key: Option<i64> = conversation.parse().ok();
+        let thread = self.dir.threads.get(&conversation);
+        let known = self.known.get(&message);
+        let why = match (&kind, thread, key) {
+            (_, None, _) | (_, _, None) => Some("unknown conversation"),
+            (_, Some(t), _) if t.encrypted(&self.dir) => {
+                Some("end-to-end encrypted chat: this connector cannot change messages there")
+            }
+            _ if !message.starts_with("mid.") => Some("not a Messenger message id"),
+            (ActionKind::Edit(text), _, _) if text.trim().is_empty() => Some("empty text"),
+            (ActionKind::Edit(_) | ActionKind::Unsend, _, _)
+                if known.is_some_and(|m| !m.from_me) =>
+            {
+                Some("only your own messages can be changed")
+            }
+            _ if self.closed => Some("signed out of Messenger: sign in again, then restart AIO"),
+            _ if !self.connected => Some("not connected to Messenger"),
+            _ => None,
+        };
+        if let Some(why) = why {
+            out.events.push(refuse(why));
+            return;
+        }
+        let key = key.expect("checked above");
+        let me: i64 = self.me.parse().unwrap_or_default();
+        let task = match &kind {
+            ActionKind::React(emoji) => Task {
+                label: REACT_LABEL,
+                queue: serde_json::json!(["reaction", message]).to_string(),
+                payload: react_task(key, &message, me, emoji, wall_ms),
+            },
+            ActionKind::Edit(text) => Task {
+                label: EDIT_LABEL,
+                queue: "edit_message".into(),
+                payload: serde_json::json!({ "message_id": message, "text": text }),
+            },
+            ActionKind::Unsend => Task {
+                label: UNSEND_LABEL,
+                queue: "unsend_message".into(),
+                payload: serde_json::json!({ "message_id": message }),
+            },
+        };
+        out.tasks.push(task);
+        self.actions
+            .retain(|a| !(a.message == message && a.kind.name() == kind.name()));
+        self.actions.push(PendingAction {
+            conversation,
+            message,
+            kind,
+            deadline: now + ACTION_TIMEOUT,
+        });
+    }
+
+    /// An echo that settles a pending action.
+    fn confirm(&mut self, message: &str, matches: impl Fn(&ActionKind) -> bool) {
+        self.actions
+            .retain(|a| !(a.message == message && matches(&a.kind)));
+    }
+
     pub fn tick(&mut self, now: Instant, wall_ms: i64) -> Output {
         let mut out = Output::default();
+        let (late, kept): (Vec<_>, Vec<_>) =
+            self.actions.drain(..).partition(|a| now >= a.deadline);
+        self.actions = kept;
+        for a in late {
+            out.events.push(WireEvent::ActionFailed {
+                conversation: a.conversation,
+                message: a.message,
+                action: a.kind.name().into(),
+                error: "Messenger did not confirm it in time; it may still apply".into(),
+            });
+        }
         let (expired, kept): (Vec<_>, Vec<_>) =
             self.sends.drain(..).partition(|s| now >= s.deadline);
         self.sends = kept;
@@ -602,6 +789,7 @@ mod tests {
                 WireCommand::Send {
                     conversation: conv.into(),
                     local: 1,
+                    reply_to: None,
                     content: WireContent::Text { text: "hi".into() },
                 },
                 now,
@@ -619,6 +807,7 @@ mod tests {
             WireCommand::Send {
                 conversation: "222".into(),
                 local: 7,
+                reply_to: None,
                 content: WireContent::Text { text: "xin chào".into() },
             },
             now,
@@ -661,6 +850,7 @@ mod tests {
         let send = |local| WireCommand::Send {
             conversation: "222".into(),
             local,
+            reply_to: None,
             content: WireContent::Text { text: "x".into() },
         };
         e.on_command(send(1), now, TS * 1000);
@@ -721,6 +911,7 @@ mod tests {
             WireCommand::Send {
                 conversation: "222".into(),
                 local: 9,
+                reply_to: None,
                 content: WireContent::Text { text: "ok".into() },
             },
             now,
@@ -772,6 +963,7 @@ mod tests {
             WireCommand::Send {
                 conversation: "222".into(),
                 local: 3,
+                reply_to: None,
                 content: WireContent::Text {
                     text: "  hai\r\ndòng ".into(),
                 },
@@ -827,6 +1019,187 @@ mod tests {
         assert!(e.on_event(sync(vec![serde_json::Value::Array(unknown)]), now, TS).events.is_empty());
     }
 
+    fn act(e: &mut Engine, now: Instant, cmd: WireCommand) -> Output {
+        e.on_command(cmd, now, TS * 1000)
+    }
+
+    fn reaction_op(thread: &str, mid: &str, actor: &str, emoji: &str) -> Value {
+        let mut r = vec![Value::Null; 9];
+        r[0] = serde_json::json!(5);
+        r[1] = serde_json::json!("upsertReaction");
+        r[2] = b(thread);
+        r[4] = serde_json::json!(mid);
+        r[5] = b(actor);
+        r[6] = serde_json::json!(emoji);
+        r[7] = b("80");
+        r[8] = b(&(TS + 3).to_string());
+        Value::Array(r)
+    }
+
+    #[test]
+    fn a_reply_carries_the_message_it_answers() {
+        let (mut e, now) = engine();
+        let out = act(
+            &mut e,
+            now,
+            WireCommand::Send {
+                conversation: "222".into(),
+                local: 1,
+                reply_to: Some("mid.1".into()),
+                content: WireContent::Text { text: "ừ".into() },
+            },
+        );
+        let p = &out.tasks[0].payload;
+        assert_eq!(p["reply_metadata"]["reply_source_id"], "mid.1");
+        assert_eq!(p["reply_metadata"]["reply_source_type"], 1);
+        assert_eq!(p["reply_metadata"]["reply_type"], 0);
+        let plain = send_task(222, "x", 1, 1, None);
+        assert!(plain.get("reply_metadata").is_none());
+    }
+
+    #[test]
+    fn a_reaction_goes_out_and_its_echo_settles_it() {
+        let (mut e, now) = engine();
+        let out = act(
+            &mut e,
+            now,
+            WireCommand::React {
+                conversation: "222".into(),
+                message: "mid.1".into(),
+                emoji: "👍".into(),
+            },
+        );
+        let t = &out.tasks[0];
+        assert_eq!(t.label, "29");
+        assert_eq!(t.queue, r#"["reaction","mid.1"]"#);
+        assert_eq!(t.payload["thread_key"], 222);
+        assert_eq!(t.payload["actor_id"], 100);
+        assert_eq!(t.payload["reaction"], "👍");
+        assert_eq!(t.payload["send_attribution"], 65537);
+        assert!(out.events.is_empty());
+        // Someone else's reaction does not settle ours; our own does.
+        e.on_event(sync(vec![reaction_op("222", "mid.1", "200", "👍")]), now, TS);
+        assert!(e.next_deadline().is_some());
+        let out = e.on_event(sync(vec![reaction_op("222", "mid.1", "100", "👍")]), now, TS);
+        assert!(matches!(&out.events[..], [WireEvent::Reaction { .. }]));
+        assert!(e.next_deadline().is_none());
+        assert!(e.tick(now + ACTION_TIMEOUT, TS).events.is_empty());
+    }
+
+    #[test]
+    fn a_removed_reaction_reaches_the_host_as_empty() {
+        let (mut e, now) = engine();
+        let del = serde_json::json!([5, "deleteReaction", b("222"), "mid.1", b("200")]);
+        let out = e.on_event(sync(vec![del]), now, TS);
+        assert!(matches!(&out.events[..], [WireEvent::Reaction { conversation, message, actor, emoji }]
+            if conversation == "222" && message == "mid.1" && actor == "200" && emoji.is_empty()));
+    }
+
+    #[test]
+    fn edits_and_unsends_only_touch_our_own_messages_and_time_out_loudly() {
+        let (mut e, now) = engine();
+        e.on_event(
+            sync(vec![
+                message("222", "mid.theirs", "200", TS, Some("a")),
+                message("222", "mid.mine", "100", TS, Some("b")),
+            ]),
+            now,
+            TS,
+        );
+        let edit = |m: &str, text: &str| WireCommand::Edit {
+            conversation: "222".into(),
+            message: m.into(),
+            text: text.into(),
+        };
+        let out = act(&mut e, now, edit("mid.theirs", "x"));
+        assert!(out.tasks.is_empty());
+        assert!(matches!(&out.events[..], [WireEvent::ActionFailed { action, error, .. }]
+            if action == "edit" && error.contains("own")));
+        let out = act(&mut e, now, edit("mid.mine", "  "));
+        assert!(matches!(&out.events[..], [WireEvent::ActionFailed { error, .. }] if error == "empty text"));
+        let out = act(&mut e, now, edit("not-a-mid", "x"));
+        assert!(matches!(&out.events[..], [WireEvent::ActionFailed { .. }]));
+
+        let out = act(&mut e, now, edit("mid.mine", "bb"));
+        assert_eq!(out.tasks[0].label, "742");
+        assert_eq!(out.tasks[0].queue, "edit_message");
+        assert_eq!(out.tasks[0].payload, serde_json::json!({"message_id": "mid.mine", "text": "bb"}));
+        let mut echo = vec![Value::Null; 5];
+        echo[0] = serde_json::json!(5);
+        echo[1] = serde_json::json!("editMessage");
+        echo[2] = serde_json::json!("mid.mine");
+        echo[4] = serde_json::json!("bb");
+        e.on_event(sync(vec![Value::Array(echo)]), now, TS);
+        assert!(e.next_deadline().is_none());
+
+        let out = act(
+            &mut e,
+            now,
+            WireCommand::Unsend {
+                conversation: "222".into(),
+                message: "mid.mine".into(),
+            },
+        );
+        assert_eq!(out.tasks[0].label, "33");
+        assert_eq!(out.tasks[0].queue, "unsend_message");
+        assert!(e.tick(now + ACTION_TIMEOUT - Duration::from_millis(1), TS).events.is_empty());
+        let out = e.tick(now + ACTION_TIMEOUT, TS);
+        assert!(matches!(&out.events[..], [WireEvent::ActionFailed { action, message, .. }]
+            if action == "unsend" && message == "mid.mine"));
+    }
+
+    #[test]
+    fn an_unsend_echo_settles_it_and_a_lost_connection_fails_what_is_open() {
+        let (mut e, now) = engine();
+        let unsend = WireCommand::Unsend {
+            conversation: "222".into(),
+            message: "mid.u".into(),
+        };
+        act(&mut e, now, unsend);
+        let mut gone = match message("222", "mid.u", "100", TS, None) {
+            Value::Array(v) => v,
+            _ => unreachable!(),
+        };
+        gone.resize(21, Value::Null);
+        gone[19] = Value::Bool(true);
+        let out = e.on_event(sync(vec![Value::Array(gone)]), now, TS);
+        assert!(out.events.iter().any(|ev| matches!(ev, WireEvent::Received { message }
+            if matches!(&message.content, WireContent::Unsupported { kind } if kind == "unsent"))));
+        assert!(e.next_deadline().is_none());
+
+        act(
+            &mut e,
+            now,
+            WireCommand::React {
+                conversation: "222".into(),
+                message: "mid.u".into(),
+                emoji: String::new(),
+            },
+        );
+        let out = e.on_disconnected();
+        assert!(matches!(&out.events[..], [WireEvent::ActionFailed { action, .. }] if action == "react"));
+        let out = act(
+            &mut e,
+            now,
+            WireCommand::React {
+                conversation: "111".into(),
+                message: "mid.u".into(),
+                emoji: "❤".into(),
+            },
+        );
+        assert!(matches!(&out.events[..], [WireEvent::ActionFailed { error, .. }] if error.contains("encrypted")));
+        let out = act(
+            &mut e,
+            now,
+            WireCommand::React {
+                conversation: "222".into(),
+                message: "mid.u".into(),
+                emoji: "❤".into(),
+            },
+        );
+        assert!(matches!(&out.events[..], [WireEvent::ActionFailed { error, .. }] if error.contains("not connected")));
+    }
+
     #[test]
     fn a_closed_engine_answers_at_once() {
         let (mut e, now) = engine();
@@ -840,6 +1213,7 @@ mod tests {
             WireCommand::Send {
                 conversation: "222".into(),
                 local: 1,
+                reply_to: None,
                 content: WireContent::Text { text: "x".into() },
             },
             now,
