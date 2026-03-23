@@ -20,6 +20,59 @@ ensure_built() {
   fi
 }
 
+# The connector pins Rust 1.100 (connectors/messenger/rust-toolchain.toml). rustup fetches
+# it by itself; a plain rustc older than that fails deep inside cargo, so say it up front.
+check_connector_rust() {
+  command -v rustup >/dev/null 2>&1 && return 0
+  command -v rustc >/dev/null 2>&1 || return 0
+  local v minor
+  v=${${(s: :)$(rustc --version 2>/dev/null)}[2]:-}
+  minor=${${(s:.:)v}[2]:-0}
+  if [[ "${${(s:.:)v}[1]:-0}" == 1 && "$minor" == <-> ]] && (( minor < 100 )); then
+    echo "aio-messenger: the Messenger connector needs Rust 1.100 or newer; rustc here is $v." >&2
+    echo "  Upgrade Rust (or install rustup, which reads rust-toolchain.toml), then run again." >&2
+    exit 1
+  fi
+}
+
+session_file() {
+  print -r -- "${AIO_MESSENGER_SESSION:-${XDG_CONFIG_HOME:-$HOME/.config}/aio/messenger/session.json}"
+}
+
+connector_log() {
+  print -r -- "${AIO_CONNECTOR_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/aio/messenger-connector.log}"
+}
+
+matrix_ready() {
+  [[ -x "$BRIDGE/synapse-venv/bin/python" && -f "$BRIDGE/synapse/homeserver.yaml" \
+    && -x "$BRIDGE/bin/mautrix-meta" && -f "$BRIDGE/meta/config.yaml" ]]
+}
+
+# What a bug report needs, without cookies or message text.
+direct_doctor() {
+  local bin="$1" sf log perms
+  echo "rustc:     $(rustc --version 2>/dev/null || echo 'not found')"
+  echo "rustup:    $(command -v rustup >/dev/null 2>&1 && echo yes || echo no)"
+  echo "connector: $bin ($("$bin" --version 2>/dev/null || echo 'not runnable'))"
+  sf=$(session_file)
+  if [[ -f "$sf" ]]; then
+    # GNU stat first: BSD stat rejects -c, while GNU stat -f means "file system".
+    perms=$(stat -c %a "$sf" 2>/dev/null || stat -f %Lp "$sf" 2>/dev/null || echo '?')
+    echo "session:   $sf (mode $perms)"
+    print -n "check:     "
+    "$bin" check 2>&1 || true
+  else
+    echo "session:   none at $sf (run: aio-messenger --direct login)"
+  fi
+  log=$(connector_log)
+  if [[ -f "$log" ]]; then
+    echo "log:       $log ($(wc -c <"$log" | tr -d ' ') bytes)"
+    grep -E 'connected in|threads|lost|signed out|failed|error' "$log" 2>/dev/null | tail -n 5 | sed 's/^/  /'
+  else
+    echo "log:       none yet at $log"
+  fi
+}
+
 export NO_PROXY="127.0.0.1,localhost"
 export no_proxy="127.0.0.1,localhost"
 
@@ -33,23 +86,47 @@ if [[ "${1:-}" == "--stop" ]]; then
   exit 0
 fi
 
+# Mode: --direct or --matrix first, else $AIO_MODE (direct|matrix), else Matrix when its
+# pieces are set up, else direct when a Messenger session is saved.
+mode=""
+case "${1:-}" in
+  --direct) mode=direct; shift ;;
+  --matrix) mode=matrix; shift ;;
+esac
+if [[ -z "$mode" ]]; then
+  case "${AIO_MODE:-}" in
+    direct|matrix) mode="$AIO_MODE" ;;
+    "") ;;
+    *) echo "aio-messenger: AIO_MODE must be direct or matrix" >&2; exit 64 ;;
+  esac
+fi
+if [[ -z "$mode" && "${1:-}" != "--services-only" ]] && ! matrix_ready && [[ -f "$(session_file)" ]]; then
+  echo "aio-messenger: Matrix is not set up here; using direct mode (--matrix or AIO_MODE=matrix to force)" >&2
+  mode=direct
+fi
+
 # Direct mode: Messenger through the AGPL connector process. No Synapse, bridge, iamb
-# token or port 8008 is used or checked. `--direct login` and `--direct check` go to the
-# connector; anything else after --direct goes to the TUI.
-if [[ "${1:-}" == "--direct" ]]; then
+# token or port 8008 is used or checked. login, check, logout and path go to the
+# connector, doctor reports the setup; anything else goes to the TUI.
+if [[ "$mode" == direct ]]; then
   CONNECTOR_DIR="$ROOT/connectors/messenger"
   CONNECTOR_BIN="$CONNECTOR_DIR/target/release/aio-messenger-connector"
   # The connector pins its protocol crate by git revision; git's own client fetches it.
   export CARGO_NET_GIT_FETCH_WITH_CLI=true
+  check_connector_rust
   ensure_built "$CONNECTOR_BIN" "$CONNECTOR_DIR/Cargo.toml"
-  case "${2:-}" in
-    login|check|path)
-      exec "$CONNECTOR_BIN" "${@:2}"
+  case "${1:-}" in
+    login|check|path|logout)
+      exec "$CONNECTOR_BIN" "$@"
+      ;;
+    doctor)
+      direct_doctor "$CONNECTOR_BIN"
+      exit 0
       ;;
   esac
   ensure_built "$TUI_BIN" "$ROOT/tui/Cargo.toml"
   export AIO_MESSENGER_CONNECTOR="$CONNECTOR_BIN"
-  exec "$TUI_BIN" "$@"
+  exec "$TUI_BIN" --direct "$@"
 fi
 
 # Fail early with a clear message if a local piece is missing (see README, Setup).
@@ -62,6 +139,7 @@ command -v cargo >/dev/null 2>&1 || [[ -x "$TUI_BIN" ]] || missing+=("cargo (to 
 if (( ${#missing} )); then
   echo "aio-messenger: missing:" >&2
   printf '  - %s\n' "${missing[@]}" >&2
+  echo "For Messenger without Matrix: aio-messenger --direct login, then aio-messenger --direct" >&2
   exit 1
 fi
 

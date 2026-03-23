@@ -9,7 +9,19 @@ Direct mode connects the TUI to a separate Messenger connector over a local JSON
 ```sh
 ./aio-messenger --direct login   # sign in through the Chrome window
 ./aio-messenger --direct         # start the TUI
+./aio-messenger --direct doctor  # toolchain, session, sign-in check, log summary
+./aio-messenger --direct logout  # delete the saved session
 ```
+
+`AIO_MODE=direct` makes direct mode the default. Without Matrix set up and with a saved
+Messenger session, `./aio-messenger` picks direct mode by itself (`--matrix` forces Matrix).
+The connector needs Rust 1.100 or newer (rustup reads `connectors/messenger/rust-toolchain.toml`).
+
+Commands in direct mode: `/older` (or scroll up at the top) for earlier messages, `/more`
+for older chats, `/retry` to send the last failed message again, `/reconnect` after the
+connector stopped, `/o` and `/s` to open or save the newest attachment
+(`~/Downloads/messenger`), `/status` for timings. `AIO_BELL=0` turns off the terminal bell
+for new messages.
 
 The login flow is manual: sign in on messenger.com, complete any security checks, and let the connector verify the session before saving it. It does not ask for your password or pasted cookies.
 
@@ -17,10 +29,13 @@ The login flow is manual: sign in on messenger.com, complete any security checks
 
 - Group conversations: list, paged history, live messages, and text sending.
 - Unnamed groups: displayed using member names, or a member count when names are unavailable.
+- Edits, replies and reactions: shown. Received attachments: open or save by link.
 - End-to-end encrypted 1:1 chats: listed, but read-only; history and sending are not available through the web gateway.
-- Attachments, reactions, and read receipts: not implemented.
+- Sending attachments or reactions, read receipts, typing: not implemented.
 
 **Status:** tested offline; real-account behavior and performance have not yet been validated.
+Sign-in, listing and group names were confirmed on a real account; history, sending, edits,
+reactions, attachments and reconnects have only been tested against recorded or synthetic data.
 
 ## Architecture
 
@@ -29,6 +44,9 @@ The login flow is manual: sign in on messenger.com, complete any security checks
 - `docs/connector-protocol.md`: versioned JSON-lines protocol.
 - `docs/ARCHITECTURE-v2.md`: design notes and validation plan.
 - `bridge/`: legacy Matrix/Synapse bridge setup.
+
+`scripts/check.sh` runs every test suite and lint (the Zalo bridge with `-tags goolm`, so
+libolm is not needed).
 
 The launcher rebuilds the Rust TUI and connector when Cargo is available. The older Matrix-based path remains available and is still the default:
 
