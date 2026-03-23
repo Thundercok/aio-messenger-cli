@@ -1419,4 +1419,63 @@ done
         app.scroll_down(9);
         assert_eq!(app.scroll_from_bottom, 0);
     }
+
+    #[test]
+    fn scrolling_past_the_top_asks_for_older_messages() {
+        use crate::aio_core::{Account, AccountId, Capabilities, Conversation, ConnectorEvent};
+        use crate::connector::HostEvent;
+        use crate::platform::Platform;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let session = Arc::new(SessionContext::new(
+            "direct:".into(),
+            direct::ME.into(),
+            SecretString::new(String::new()),
+            false,
+            false,
+        ));
+        let mut d = Direct::with(None, rx);
+        let _ = d.store.add_account(
+            Account {
+                id: AccountId("100".into()),
+                platform: Platform::Messenger,
+                display_name: "me".into(),
+                status: ConnectionStatus::Connected,
+            },
+            std::time::Instant::now(),
+        );
+        let mut app = App::new_direct(session, true, None, PlatformFilter::All, DEFAULT_INLINE_LINES, d);
+        let id = ConversationId("1".into());
+        let send = |e| tx.send((std::time::Instant::now(), HostEvent::Event(e))).unwrap();
+        send(ConnectorEvent::Conversations {
+            account: AccountId("100".into()),
+            conversations: vec![Conversation {
+                id: id.clone(),
+                account_id: AccountId("100".into()),
+                platform: Platform::Messenger,
+                title: "Team".into(),
+                participants: vec![],
+                last_activity_ms: 1,
+                unread_count: 0,
+                unread_known: true,
+                end_to_end_encrypted: false,
+                capabilities: Capabilities::FULL,
+            }],
+        });
+        app.handle_events();
+        app.current_room = Some("1".into());
+        let _ = app.direct.as_mut().unwrap().open(&id);
+        send(ConnectorEvent::History {
+            conversation: id.clone(),
+            messages: vec![],
+            reached_start: false,
+        });
+        app.handle_events();
+        app.status.clear();
+        app.max_scroll.set(0);
+        app.scroll_up(4);
+        assert_eq!(app.status, "Loading older messages…");
+        app.status.clear();
+        app.scroll_up(4);
+        assert!(app.status.is_empty(), "one page at a time");
+    }
 }

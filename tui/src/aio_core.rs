@@ -1161,6 +1161,14 @@ mod tests {
         assert!(m.edited && m.content == MessageContent::Text("fixed".into()));
         assert_eq!(s.messages(&ConversationId("a".into())).len(), 1);
         assert!(s.apply(ConnectorEvent::Received(e), t).is_empty(), "same edit twice");
+        // An unsend arrives as the same id with the content gone.
+        let mut gone = msg("a", "m1", 1, false);
+        gone.content = MessageContent::Unsupported("unsent".into());
+        assert!(!s.apply(ConnectorEvent::Received(gone), t).is_empty());
+        assert_eq!(
+            s.messages(&ConversationId("a".into()))[0].content,
+            MessageContent::Unsupported("unsent".into())
+        );
     }
 
     #[test]
