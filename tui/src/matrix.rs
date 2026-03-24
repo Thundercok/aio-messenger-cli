@@ -39,10 +39,20 @@ pub struct MsgEvent {
 pub enum UiEvent {
     RoomsLoaded(Vec<Room>),
     RoomTimestamps(HashMap<String, i64>),
-    MessagesLoaded { room_id: String, events: Vec<MsgEvent> },
+    MessagesLoaded {
+        room_id: String,
+        events: Vec<MsgEvent>,
+    },
     MembersLoaded(HashMap<String, String>),
-    SyncRoomUpdated { room_id: String, ts_ms: i64, unread_inc: usize },
-    ThumbReady { mxc: String, lines: Vec<Line<'static>> },
+    SyncRoomUpdated {
+        room_id: String,
+        ts_ms: i64,
+        unread_inc: usize,
+    },
+    ThumbReady {
+        mxc: String,
+        lines: Vec<Line<'static>>,
+    },
     Status(String),
     BridgeHealth(BridgeHealth),
     Error(String),
@@ -80,11 +90,10 @@ pub fn home_dir() -> PathBuf {
 
 pub fn load_token() -> io::Result<String> {
     let path = home_dir().join("Library/Application Support/iamb/profiles/messenger/session.json");
-    let raw = fs::read_to_string(&path).map_err(|e| {
-        io::Error::new(e.kind(), format!("failed to read {}: {e}", path.display()))
-    })?;
-    let parsed: SessionFile = serde_json::from_str(&raw)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let raw = fs::read_to_string(&path)
+        .map_err(|e| io::Error::new(e.kind(), format!("failed to read {}: {e}", path.display())))?;
+    let parsed: SessionFile =
+        serde_json::from_str(&raw).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     Ok(parsed.access_token)
 }
 
@@ -182,14 +191,18 @@ pub fn fold_vi(s: &str) -> String {
     s.to_lowercase()
         .chars()
         .map(|c| match c {
-            'á' | 'à' | 'ả' | 'ã' | 'ạ' | 'ă' | 'ắ' | 'ằ' | 'ẳ' | 'ẵ' | 'ặ' | 'â' | 'ấ'
-            | 'ầ' | 'ẩ' | 'ẫ' | 'ậ' => 'a',
+            'á' | 'à' | 'ả' | 'ã' | 'ạ' | 'ă' | 'ắ' | 'ằ' | 'ẳ' | 'ẵ' | 'ặ' | 'â' | 'ấ' | 'ầ'
+            | 'ẩ' | 'ẫ' | 'ậ' => 'a',
             'đ' => 'd',
-            'é' | 'è' | 'ẻ' | 'ẽ' | 'ẹ' | 'ê' | 'ế' | 'ề' | 'ể' | 'ễ' | 'ệ' => 'e',
+            'é' | 'è' | 'ẻ' | 'ẽ' | 'ẹ' | 'ê' | 'ế' | 'ề' | 'ể' | 'ễ' | 'ệ' => {
+                'e'
+            }
             'í' | 'ì' | 'ỉ' | 'ĩ' | 'ị' => 'i',
-            'ó' | 'ò' | 'ỏ' | 'õ' | 'ọ' | 'ô' | 'ố' | 'ồ' | 'ổ' | 'ỗ' | 'ộ' | 'ơ' | 'ớ'
-            | 'ờ' | 'ở' | 'ỡ' | 'ợ' => 'o',
-            'ú' | 'ù' | 'ủ' | 'ũ' | 'ụ' | 'ư' | 'ứ' | 'ừ' | 'ử' | 'ữ' | 'ự' => 'u',
+            'ó' | 'ò' | 'ỏ' | 'õ' | 'ọ' | 'ô' | 'ố' | 'ồ' | 'ổ' | 'ỗ' | 'ộ' | 'ơ' | 'ớ' | 'ờ'
+            | 'ở' | 'ỡ' | 'ợ' => 'o',
+            'ú' | 'ù' | 'ủ' | 'ũ' | 'ụ' | 'ư' | 'ứ' | 'ừ' | 'ử' | 'ữ' | 'ự' => {
+                'u'
+            }
             'ý' | 'ỳ' | 'ỷ' | 'ỹ' | 'ỵ' => 'y',
             _ => c,
         })
@@ -209,7 +222,11 @@ pub fn sender_label(
             return name.clone();
         }
     }
-    let local = sender.split(':').next().unwrap_or(sender).trim_start_matches('@');
+    let local = sender
+        .split(':')
+        .next()
+        .unwrap_or(sender)
+        .trim_start_matches('@');
     if let Some(rest) = local.strip_prefix("facebook_") {
         return format!("fb {rest}");
     }
@@ -273,8 +290,8 @@ pub fn spawn_load_rooms(session: Arc<SessionContext>, tx: Sender<UiEvent>) {
                     .filter_map(|v| v.as_str().map(String::from))
                     .filter(|id| !session.is_shutdown() && !is_encrypted_room(&session, id))
                     .map(|id| {
-                        let name =
-                            room_name(&session, &id).unwrap_or_else(|| "(unnamed room)".to_string());
+                        let name = room_name(&session, &id)
+                            .unwrap_or_else(|| "(unnamed room)".to_string());
                         let source = room_source(&session, &id);
                         Room {
                             id,
@@ -595,10 +612,14 @@ pub fn spawn_sync_loop(session: Arc<SessionContext>, tx: Sender<UiEvent>) {
                 break;
             }
             let path = match &since {
-                Some(s) => format!("/_matrix/client/v3/sync?timeout=10000&since={}", url_encode(s)),
+                Some(s) => format!(
+                    "/_matrix/client/v3/sync?timeout=10000&since={}",
+                    url_encode(s)
+                ),
                 None => {
-                    let filter =
-                        url_encode(r#"{"room":{"timeline":{"limit":1,"types":["m.room.message"]}}}"#);
+                    let filter = url_encode(
+                        r#"{"room":{"timeline":{"limit":1,"types":["m.room.message"]}}}"#,
+                    );
                     format!("/_matrix/client/v3/sync?timeout=0&filter={filter}")
                 }
             };
@@ -693,10 +714,8 @@ pub fn spawn_sync_loop(session: Arc<SessionContext>, tx: Sender<UiEvent>) {
                                         .and_then(|t| t.as_i64())
                                         .unwrap_or(fallback_now);
                                     latest_ts = Some(latest_ts.map_or(ts, |cur| cur.max(ts)));
-                                    let sender = ev
-                                        .get("sender")
-                                        .and_then(|s| s.as_str())
-                                        .unwrap_or("");
+                                    let sender =
+                                        ev.get("sender").and_then(|s| s.as_str()).unwrap_or("");
                                     if !session.is_me(sender) {
                                         unread_inc += 1;
                                     }

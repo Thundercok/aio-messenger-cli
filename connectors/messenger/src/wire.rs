@@ -267,7 +267,8 @@ mod tests {
             }
         );
         assert_eq!(
-            decode(r#"{"v":1,"cmd":"react","conversation":"7","message":"mid.1","emoji":""}"#).unwrap(),
+            decode(r#"{"v":1,"cmd":"react","conversation":"7","message":"mid.1","emoji":""}"#)
+                .unwrap(),
             WireCommand::React {
                 conversation: "7".into(),
                 message: "mid.1".into(),
@@ -453,7 +454,10 @@ pub mod sample {
     fn encodes_the_shared_sample() {
         let ours: Vec<String> = events().iter().map(encode).collect();
         if std::env::var_os("AIO_WRITE_SAMPLE").is_some() {
-            let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/connector-protocol/sample.jsonl");
+            let path = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../docs/connector-protocol/sample.jsonl"
+            );
             std::fs::write(path, ours.join("\n") + "\n").unwrap();
         }
         let theirs: Vec<&str> = FILE.lines().collect();

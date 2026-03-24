@@ -251,7 +251,10 @@ async fn supervise(mut session: Session, io: &mut Io) -> i32 {
                 return 3;
             }
             Err(ConnectError::Transient(why)) => {
-                diag!("connect failed after {} ms: {why}", started.elapsed().as_millis());
+                diag!(
+                    "connect failed after {} ms: {why}",
+                    started.elapsed().as_millis()
+                );
                 attempt = attempt.saturating_add(1);
                 io.status(WireStatus::Reconnecting, attempt, Some(why));
             }
@@ -324,7 +327,9 @@ async fn connect(
     let snapshot_ms = t.elapsed().as_millis();
     diag!("{}", engine.dir.summary());
     if !cursors.iter().any(|c| c.database == u32::from(map::INBOX)) {
-        return Err(ConnectError::Transient("no sync cursor for the inbox".into()));
+        return Err(ConnectError::Transient(
+            "no sync cursor for the inbox".into(),
+        ));
     }
 
     let t = Instant::now();
@@ -372,7 +377,10 @@ fn exit_for(e: GatewayError) -> Exit {
     }
 }
 
-async fn send_tasks(socket: &mut Socket, tasks: Vec<crate::engine::Task>) -> Result<(), GatewayError> {
+async fn send_tasks(
+    socket: &mut Socket,
+    tasks: Vec<crate::engine::Task>,
+) -> Result<(), GatewayError> {
     for t in tasks {
         socket.send_task(t.label, &t.queue, t.payload).await?;
     }
@@ -383,7 +391,9 @@ async fn drive(socket: &mut Socket, engine: &mut Engine, io: &mut Io) -> Exit {
     loop {
         loop {
             let cmd = match io.cmds.try_recv() {
-                Ok(WireCommand::Shutdown) | Err(TryRecvError::Disconnected) => return Exit::Shutdown,
+                Ok(WireCommand::Shutdown) | Err(TryRecvError::Disconnected) => {
+                    return Exit::Shutdown;
+                }
                 Ok(cmd) => cmd,
                 Err(TryRecvError::Empty) => break,
             };

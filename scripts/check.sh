@@ -8,14 +8,14 @@ export CARGO_NET_GIT_FETCH_WITH_CLI=true
 step() { printf '\n== %s\n' "$*"; }
 
 step "connector (connectors/messenger, Rust 1.100 via rust-toolchain.toml)"
-(cd "$ROOT/connectors/messenger" && cargo test && cargo clippy --all-targets -- -D warnings)
+(cd "$ROOT/connectors/messenger" && cargo fmt --check && cargo test && cargo clippy --all-targets -- -D warnings)
 
 step "TUI (tui)"
-(cd "$ROOT/tui" && cargo test && cargo clippy --all-targets -- -D warnings)
+(cd "$ROOT/tui" && cargo fmt --check && cargo test && cargo clippy --all-targets -- -D warnings)
 
 if command -v go >/dev/null 2>&1; then
   step "Zalo bridge (bridge/zalo, -tags goolm)"
-  (cd "$ROOT/bridge/zalo" && go vet -tags goolm ./... && go test -tags goolm ./...)
+  (cd "$ROOT/bridge/zalo" && test -z "$(gofmt -l .)" && go vet -tags goolm ./... && go test -tags goolm ./...)
 else
   step "Zalo bridge skipped: go not found"
 fi

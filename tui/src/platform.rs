@@ -45,7 +45,9 @@ impl Platform {
     pub fn badge_span(self) -> Span<'static> {
         Span::styled(
             self.badge_text(),
-            Style::default().fg(self.color()).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(self.color())
+                .add_modifier(Modifier::BOLD),
         )
     }
 }
@@ -159,11 +161,7 @@ impl BridgeHealth {
     /// Compact `M● i● Z●` indicator spans (8 visible columns).
     pub fn dot_spans(&self) -> Vec<Span<'static>> {
         let mut out = Vec::with_capacity(8);
-        let items = [
-            ("M", &self.meta),
-            ("i", &self.imessage),
-            ("Z", &self.zalo),
-        ];
+        let items = [("M", &self.meta), ("i", &self.imessage), ("Z", &self.zalo)];
         for (idx, (ch, st)) in items.into_iter().enumerate() {
             if idx > 0 {
                 out.push(Span::raw(" "));
@@ -217,11 +215,26 @@ mod tests {
 
     #[test]
     fn classifies_all_three_bridges() {
-        assert_eq!(Platform::from_member_id("@facebook_123:localhost"), Some(Platform::Messenger));
-        assert_eq!(Platform::from_member_id("@facebookbot:localhost"), Some(Platform::Messenger));
-        assert_eq!(Platform::from_member_id("@imessage_123:localhost"), Some(Platform::IMessage));
-        assert_eq!(Platform::from_member_id("@zalo_184868:localhost"), Some(Platform::Zalo));
-        assert_eq!(Platform::from_member_id("@zalobot:localhost"), Some(Platform::Zalo));
+        assert_eq!(
+            Platform::from_member_id("@facebook_123:localhost"),
+            Some(Platform::Messenger)
+        );
+        assert_eq!(
+            Platform::from_member_id("@facebookbot:localhost"),
+            Some(Platform::Messenger)
+        );
+        assert_eq!(
+            Platform::from_member_id("@imessage_123:localhost"),
+            Some(Platform::IMessage)
+        );
+        assert_eq!(
+            Platform::from_member_id("@zalo_184868:localhost"),
+            Some(Platform::Zalo)
+        );
+        assert_eq!(
+            Platform::from_member_id("@zalobot:localhost"),
+            Some(Platform::Zalo)
+        );
         assert_eq!(Platform::from_member_id("@me:localhost"), None);
     }
 

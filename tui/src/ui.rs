@@ -2,8 +2,7 @@ use chrono::{Local, TimeZone};
 use crossterm::{
     event::{
         self, DisableBracketedPaste, DisableFocusChange, EnableBracketedPaste, EnableFocusChange,
-        Event, KeyCode, KeyEvent, KeyEventKind,
-        KeyModifiers,
+        Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
     },
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
@@ -153,7 +152,9 @@ fn build_message_lines(
                     Span::raw("  "),
                     Span::styled(
                         format!("🖼  {}  {hint}", ev.body),
-                        Style::default().fg(Color::Yellow).add_modifier(Modifier::ITALIC),
+                        Style::default()
+                            .fg(Color::Yellow)
+                            .add_modifier(Modifier::ITALIC),
                     ),
                 ]));
             }
@@ -167,7 +168,9 @@ fn build_message_lines(
                     Span::raw("  "),
                     Span::styled(
                         format!("📎 {}  {hint}", ev.body),
-                        Style::default().fg(Color::Yellow).add_modifier(Modifier::ITALIC),
+                        Style::default()
+                            .fg(Color::Yellow)
+                            .add_modifier(Modifier::ITALIC),
                     ),
                 ]));
             }
@@ -195,7 +198,11 @@ fn draw_inline_header(f: &mut Frame, app: &App, area: Rect) {
     } else {
         String::new()
     };
-    let scroll_badge = if app.scroll_from_bottom > 0 { " ↑" } else { "" };
+    let scroll_badge = if app.scroll_from_bottom > 0 {
+        " ↑"
+    } else {
+        ""
+    };
     let filter_tag = if app.platform_filter == PlatformFilter::All {
         String::new()
     } else {
@@ -234,7 +241,9 @@ fn draw_inline_header(f: &mut Frame, app: &App, area: Rect) {
     }
     spans.push(Span::styled(
         format!("{shown_name} "),
-        Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+        Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD),
     ));
     spans.push(Span::styled(
         "─".repeat(rule_w),
@@ -260,12 +269,17 @@ fn draw_inline_header(f: &mut Frame, app: &App, area: Rect) {
         spans.extend(app.health.dot_spans());
     }
     if !scroll_badge.is_empty() {
-        spans.push(Span::styled(scroll_badge, Style::default().fg(Color::Yellow)));
+        spans.push(Span::styled(
+            scroll_badge,
+            Style::default().fg(Color::Yellow),
+        ));
     }
     if !unread_badge.is_empty() {
         spans.push(Span::styled(
             unread_badge,
-            Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
         ));
     }
     f.render_widget(Paragraph::new(Line::from(spans)), area);
@@ -293,7 +307,11 @@ fn run_inline_chat_picker(app: &mut App) -> io::Result<Option<usize>> {
             let area = f.area();
             let rows = Layout::default()
                 .direction(Direction::Vertical)
-                .constraints([Constraint::Length(1), Constraint::Min(1), Constraint::Length(1)])
+                .constraints([
+                    Constraint::Length(1),
+                    Constraint::Min(1),
+                    Constraint::Length(1),
+                ])
                 .split(area);
 
             let filter_pill = format!("[{}]", app.platform_filter.label());
@@ -301,7 +319,9 @@ fn run_inline_chat_picker(app: &mut App) -> io::Result<Option<usize>> {
             let prompt = Line::from(vec![
                 Span::styled(
                     "Chats ",
-                    Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
                     filter_pill,
@@ -343,7 +363,9 @@ fn run_inline_chat_picker(app: &mut App) -> io::Result<Option<usize>> {
                         Span::styled(
                             marker,
                             if idx == sel {
-                                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
+                                Style::default()
+                                    .fg(Color::Cyan)
+                                    .add_modifier(Modifier::BOLD)
                             } else {
                                 Style::default().fg(Color::DarkGray)
                             },
@@ -353,9 +375,13 @@ fn run_inline_chat_picker(app: &mut App) -> io::Result<Option<usize>> {
                         Span::styled(
                             truncate_chars(&r.name, name_max),
                             if idx == sel {
-                                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
+                                Style::default()
+                                    .fg(Color::Cyan)
+                                    .add_modifier(Modifier::BOLD)
                             } else if count > 0 {
-                                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+                                Style::default()
+                                    .fg(Color::Yellow)
+                                    .add_modifier(Modifier::BOLD)
                             } else {
                                 Style::default()
                             },
@@ -364,7 +390,9 @@ fn run_inline_chat_picker(app: &mut App) -> io::Result<Option<usize>> {
                     if !count_str.is_empty() {
                         spans.push(Span::styled(
                             count_str,
-                            Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                            Style::default()
+                                .fg(Color::Cyan)
+                                .add_modifier(Modifier::BOLD),
                         ));
                     }
                     if !rel_str.is_empty() {
@@ -383,8 +411,9 @@ fn run_inline_chat_picker(app: &mut App) -> io::Result<Option<usize>> {
                 f.render_widget(List::new(items), rows[1]);
             }
 
-            let hint = Paragraph::new("↑↓ select · type filter · ^T platform · Enter switch · Esc cancel")
-                .style(Style::default().fg(Color::DarkGray));
+            let hint =
+                Paragraph::new("↑↓ select · type filter · ^T platform · Enter switch · Esc cancel")
+                    .style(Style::default().fg(Color::DarkGray));
             f.render_widget(hint, rows[2]);
 
             let cx = rows[0].x + (prompt_prefix_w + app.filter.chars().count()) as u16;
@@ -462,7 +491,11 @@ fn ring_if_owed(app: &mut App) {
         let _ = out.write_all(b"\x07");
     }
     if let Some(text) = app.take_clipboard() {
-        let _ = write!(out, "\x1b]52;c;{}\x07", crate::direct::base64(text.as_bytes()));
+        let _ = write!(
+            out,
+            "\x1b]52;c;{}\x07",
+            crate::direct::base64(text.as_bytes())
+        );
     }
     let _ = out.flush();
 }
@@ -503,7 +536,12 @@ pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
                             msg_area,
                         );
                     } else {
-                        let lines = build_message_lines(events, &app.thumbs, &app.member_names, &app.session);
+                        let lines = build_message_lines(
+                            events,
+                            &app.thumbs,
+                            &app.member_names,
+                            &app.session,
+                        );
                         let width = msg_area.width.max(1) as usize;
                         let total_rows: u16 = lines
                             .iter()
@@ -543,7 +581,9 @@ pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
             let input_line = Line::from(vec![
                 Span::styled(
                     prompt_prefix,
-                    Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
                 ),
                 if app.input.is_empty() {
                     Span::styled("Message or /help…", Style::default().fg(Color::DarkGray))
@@ -776,14 +816,20 @@ fn draw_chats(f: &mut Frame, app: &mut App, area: Rect) {
                 "  "
             };
             let prefix_style = if is_cur {
-                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(Color::Cyan)
             };
             let style = if count > 0 {
-                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD)
             } else if is_cur {
-                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD)
             } else {
                 Style::default()
             };
@@ -809,7 +855,9 @@ fn draw_chats(f: &mut Frame, app: &mut App, area: Rect) {
             if !count_str.is_empty() {
                 spans.push(Span::styled(
                     count_str,
-                    Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
                 ));
             }
             if !rel_str.is_empty() {
@@ -840,7 +888,10 @@ fn draw_chats(f: &mut Frame, app: &mut App, area: Rect) {
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .padding(Padding::horizontal(1))
-        .border_style(border_style(matches!(app.focus, Focus::Chats | Focus::Search)));
+        .border_style(border_style(matches!(
+            app.focus,
+            Focus::Chats | Focus::Search
+        )));
 
     let list = List::new(items).block(block).highlight_style(
         Style::default()
@@ -988,7 +1039,12 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
 pub fn run_fullscreen(app: &mut App) -> io::Result<UiExit> {
     enable_raw_mode()?;
     let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen, EnableBracketedPaste, EnableFocusChange)?;
+    execute!(
+        stdout,
+        EnterAlternateScreen,
+        EnableBracketedPaste,
+        EnableFocusChange
+    )?;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
@@ -1157,7 +1213,11 @@ pub fn run_fullscreen(app: &mut App) -> io::Result<UiExit> {
         }
     };
 
-    execute!(terminal.backend_mut(), DisableBracketedPaste, DisableFocusChange)?;
+    execute!(
+        terminal.backend_mut(),
+        DisableBracketedPaste,
+        DisableFocusChange
+    )?;
     disable_raw_mode()?;
     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
     terminal.show_cursor()?;

@@ -10,17 +10,15 @@ use std::{
 use crate::{
     aio_core::{ConnectionStatus, ConversationId},
     bridges::{spawn_health_check, spawn_health_check_once, spawn_login},
+    direct::{self, AppError, AppEvent, Direct, SendResult, Target},
     matrix::{
         as_file_path, clipboard_image, fold_vi, frecency_score, load_frecency, now_ms,
-        save_frecency, spawn_fetch_media, spawn_fetch_thumb, spawn_load_messages,
-        spawn_load_rooms, spawn_send_file, spawn_send_message, spawn_sync_loop, FrecencyEntry,
-        MsgEvent, Room, UiEvent,
+        save_frecency, spawn_fetch_media, spawn_fetch_thumb, spawn_load_messages, spawn_load_rooms,
+        spawn_send_file, spawn_send_message, spawn_sync_loop, FrecencyEntry, MsgEvent, Room,
+        UiEvent,
     },
-    direct::{self, AppError, AppEvent, Direct, SendResult, Target},
     platform::{BridgeHealth, BridgeStatus, PlatformFilter},
-    work_client::{
-        wipe_string, SessionContext, WORK_CLIENT_DISK_ERR, WORK_CLIENT_LOGIN_ERR,
-    },
+    work_client::{wipe_string, SessionContext, WORK_CLIENT_DISK_ERR, WORK_CLIENT_LOGIN_ERR},
 };
 
 pub const MIN_INLINE_LINES: u16 = 6;
@@ -177,13 +175,8 @@ impl App {
         inline_lines: u16,
         direct: Direct,
     ) -> Self {
-        let mut app = Self::new_without_threads(
-            session,
-            zen,
-            initial_chat,
-            platform_filter,
-            inline_lines,
-        );
+        let mut app =
+            Self::new_without_threads(session, zen, initial_chat, platform_filter, inline_lines);
         // The frecency file holds Matrix room ids; direct mode keeps its own in memory.
         app.frecency.clear();
         app.health = BridgeHealth {
@@ -203,13 +196,8 @@ impl App {
         platform_filter: PlatformFilter,
         inline_lines: u16,
     ) -> Self {
-        let app = Self::new_without_threads(
-            session,
-            zen,
-            initial_chat,
-            platform_filter,
-            inline_lines,
-        );
+        let app =
+            Self::new_without_threads(session, zen, initial_chat, platform_filter, inline_lines);
         spawn_load_rooms(Arc::clone(&app.session), app.tx.clone());
         spawn_sync_loop(Arc::clone(&app.session), app.tx.clone());
         if app.session.allow_bridge_probes() {
@@ -454,7 +442,8 @@ impl App {
             "/o" | "/open" | "/img" => {
                 if !self.session.allow_media_download() {
                     self.status = WORK_CLIENT_DISK_ERR.into();
-                } else if let Some(ev) = self.latest_media(true).or_else(|| self.latest_media(false))
+                } else if let Some(ev) =
+                    self.latest_media(true).or_else(|| self.latest_media(false))
                 {
                     spawn_fetch_media(Arc::clone(&self.session), ev, true, self.tx.clone());
                 } else {
@@ -634,8 +623,11 @@ impl App {
             match ev {
                 UiEvent::RoomsLoaded(mut rooms) => {
                     let had_current = self.current_room.clone();
-                    let old_ts: HashMap<String, i64> =
-                        self.rooms.iter().map(|r| (r.id.clone(), r.last_ts)).collect();
+                    let old_ts: HashMap<String, i64> = self
+                        .rooms
+                        .iter()
+                        .map(|r| (r.id.clone(), r.last_ts))
+                        .collect();
                     for r in &mut rooms {
                         if let Some(&ts) = old_ts.get(&r.id) {
                             r.last_ts = ts;
@@ -762,11 +754,11 @@ impl App {
                     None => self.latest_media(false),
                 };
                 match ev.and_then(|e| e.url.clone().map(|u| (u, e.body.clone()))) {
-                    None if n.is_some() => "Not that many attachments with a link in this chat".into(),
-                    None => "No media with a link in this chat".into(),
-                    Some(_) if !self.session.allow_media_download() => {
-                        WORK_CLIENT_DISK_ERR.into()
+                    None if n.is_some() => {
+                        "Not that many attachments with a link in this chat".into()
                     }
+                    None => "No media with a link in this chat".into(),
+                    Some(_) if !self.session.allow_media_download() => WORK_CLIENT_DISK_ERR.into(),
                     Some((url, name)) => {
                         let tx = self.tx.clone();
                         std::thread::spawn(move || {
@@ -801,7 +793,12 @@ impl App {
                     Err(e) => format!("Not sent: {e}"),
                 }
             }
-            "/more" => match self.direct.as_mut().expect("direct mode").load_more_conversations() {
+            "/more" => match self
+                .direct
+                .as_mut()
+                .expect("direct mode")
+                .load_more_conversations()
+            {
                 Ok(()) => "Loading older chats…".into(),
                 Err(e) => format!("Cannot load more chats: {e}"),
             },
@@ -941,9 +938,9 @@ impl App {
             _ => {
                 let now = std::time::Instant::now();
                 match self.unsend_armed.take() {
-                    Some((r, m, until)) if r == rid && now < until => {
-                        d.unsend(&id, m).map(|()| "Removing it for everyone…".into())
-                    }
+                    Some((r, m, until)) if r == rid && now < until => d
+                        .unsend(&id, m)
+                        .map(|()| "Removing it for everyone…".into()),
                     _ => match d.target(&id, Target::MyNewest) {
                         Ok(m) => {
                             let what = direct::preview(m);
@@ -1247,7 +1244,10 @@ impl App {
     /// The input as shown in its one-line box: each line break is drawn as ↵,
     /// one column wide, so cursor columns stay the same as char counts.
     pub fn input_display(&self) -> String {
-        self.input.chars().map(|c| if c == '\n' { '↵' } else { c }).collect()
+        self.input
+            .chars()
+            .map(|c| if c == '\n' { '↵' } else { c })
+            .collect()
     }
 
     pub fn insert_char(&mut self, c: char) {
@@ -1336,7 +1336,11 @@ fn bell_enabled() -> bool {
 }
 
 fn open_path(path: &std::path::Path) {
-    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
     let _ = std::process::Command::new(opener)
         .arg(path)
         .stdin(std::process::Stdio::null())
@@ -1390,7 +1394,13 @@ mod tests {
             false,
             false,
         ));
-        App::new_without_threads(session, true, None, PlatformFilter::All, DEFAULT_INLINE_LINES)
+        App::new_without_threads(
+            session,
+            true,
+            None,
+            PlatformFilter::All,
+            DEFAULT_INLINE_LINES,
+        )
     }
 
     fn work_app() -> App {
@@ -1471,7 +1481,12 @@ mod tests {
         };
         app.messages.insert(
             "!room:localhost".into(),
-            vec![ev("m.image", "a"), ev("m.text", "t"), ev("m.file", "b"), ev("m.image", "c")],
+            vec![
+                ev("m.image", "a"),
+                ev("m.text", "t"),
+                ev("m.file", "b"),
+                ev("m.image", "c"),
+            ],
         );
         let pick = |app: &App, images: bool, n| app.nth_media(images, n).map(|e| e.body);
         assert_eq!(pick(&app, false, 1).as_deref(), Some("c"));
@@ -1479,8 +1494,15 @@ mod tests {
         assert_eq!(pick(&app, false, 3).as_deref(), Some("a"));
         assert_eq!(pick(&app, false, 4), None);
         assert_eq!(pick(&app, true, 2).as_deref(), Some("a"));
-        assert_eq!(pick(&app, false, 0).as_deref(), Some("c"), "0 reads as the newest");
-        assert_eq!(app.latest_media(false).map(|e| e.body).as_deref(), Some("c"));
+        assert_eq!(
+            pick(&app, false, 0).as_deref(),
+            Some("c"),
+            "0 reads as the newest"
+        );
+        assert_eq!(
+            app.latest_media(false).map(|e| e.body).as_deref(),
+            Some("c")
+        );
     }
 
     #[test]
@@ -1489,9 +1511,18 @@ mod tests {
             attempt: 2,
             detail: Some("gateway: end of stream".into()),
         });
-        assert_eq!(with, "Messenger connection lost (gateway: end of stream), reconnecting (attempt 2)…");
-        let without = connection_text(&ConnectionStatus::Reconnecting { attempt: 1, detail: None });
-        assert_eq!(without, "Messenger connection lost, reconnecting (attempt 1)…");
+        assert_eq!(
+            with,
+            "Messenger connection lost (gateway: end of stream), reconnecting (attempt 2)…"
+        );
+        let without = connection_text(&ConnectionStatus::Reconnecting {
+            attempt: 1,
+            detail: None,
+        });
+        assert_eq!(
+            without,
+            "Messenger connection lost, reconnecting (attempt 1)…"
+        );
     }
 
     #[test]
@@ -1599,22 +1630,41 @@ done
         wait(&mut app, "the list", &|a| a.rooms.len() == 2);
         assert_eq!(app.rooms[0].name, "Team", "most recent first");
         assert_eq!(app.rooms[1].name, "Lan 🔒");
-        assert_eq!(app.current_room.as_deref(), Some("222"), "first chat opens itself");
+        assert_eq!(
+            app.current_room.as_deref(),
+            Some("222"),
+            "first chat opens itself"
+        );
 
-        wait(&mut app, "history", &|a| a.messages.get("222").is_some_and(|m| !m.is_empty()));
+        wait(&mut app, "history", &|a| {
+            a.messages.get("222").is_some_and(|m| !m.is_empty())
+        });
         assert_eq!(app.messages["222"][0].body, "chào cả nhóm");
         assert_eq!(app.member_names.get("200").map(String::as_str), Some("Lan"));
 
         app.execute_input("chào".into(), false);
-        assert!(app.messages["222"].last().unwrap().body.ends_with("(sending…)"));
-        wait(&mut app, "the confirmation and the reply", &|a| a.messages["222"].len() == 3);
-        let bodies: Vec<&str> = app.messages["222"].iter().map(|m| m.body.as_str()).collect();
+        assert!(app.messages["222"]
+            .last()
+            .unwrap()
+            .body
+            .ends_with("(sending…)"));
+        wait(&mut app, "the confirmation and the reply", &|a| {
+            a.messages["222"].len() == 3
+        });
+        let bodies: Vec<&str> = app.messages["222"]
+            .iter()
+            .map(|m| m.body.as_str())
+            .collect();
         assert_eq!(bodies, ["chào cả nhóm", "chào", "ok"]);
         assert_eq!(app.messages["222"][1].sender, direct::ME);
 
         // Switching to the encrypted chat: read-only, and sending is refused locally.
         app.select_index(1);
-        assert!(app.status.contains("End-to-end encrypted"), "{}", app.status);
+        assert!(
+            app.status.contains("End-to-end encrypted"),
+            "{}",
+            app.status
+        );
         app.execute_input("x".into(), false);
         assert!(app.status.starts_with("Not sent:"), "{}", app.status);
         assert!(app.messages.get("111").is_none_or(|m| m.is_empty()));
@@ -1628,7 +1678,11 @@ done
         assert!(app.status.contains("No media"), "{}", app.status);
         app.execute_input("/status".into(), false);
         assert!(app.status.contains("send.ack n=1"), "{}", app.status);
-        assert!(app.status.contains("startup.first_list n=1"), "{}", app.status);
+        assert!(
+            app.status.contains("startup.first_list n=1"),
+            "{}",
+            app.status
+        );
         assert!(app.status.contains("ui.incoming n=1"), "{}", app.status);
 
         // Nothing went through the Matrix channel.
@@ -1683,17 +1737,32 @@ done
         let wait = |app: &mut App, what: &str, done: &dyn Fn(&App) -> bool| {
             let deadline = Instant::now() + Duration::from_secs(5);
             while !done(app) {
-                assert!(Instant::now() < deadline, "timed out waiting for {what}: {}", app.status);
+                assert!(
+                    Instant::now() < deadline,
+                    "timed out waiting for {what}: {}",
+                    app.status
+                );
                 app.handle_events();
                 std::thread::sleep(Duration::from_millis(5));
             }
         };
-        let last = |a: &App| a.messages["222"].last().map(|m| m.body.clone()).unwrap_or_default();
-        wait(&mut app, "history", &|a| a.messages.get("222").is_some_and(|m| m.len() == 2));
+        let last = |a: &App| {
+            a.messages["222"]
+                .last()
+                .map(|m| m.body.clone())
+                .unwrap_or_default()
+        };
+        wait(&mut app, "history", &|a| {
+            a.messages.get("222").is_some_and(|m| m.len() == 2)
+        });
 
         app.execute_input("/copy 2".into(), false);
         assert_eq!(app.take_clipboard().as_deref(), Some("của tôi"));
-        assert!(app.status.starts_with("Copied your “của tôi”"), "{}", app.status);
+        assert!(
+            app.status.starts_with("Copied your “của tôi”"),
+            "{}",
+            app.status
+        );
         app.execute_input("/copy 7".into(), false);
         assert!(app.status.starts_with("Nothing copied"), "{}", app.status);
         app.execute_input("/link".into(), false);
@@ -1704,19 +1773,33 @@ done
         app.execute_input("/reply".into(), false);
         assert!(app.status.contains("type the reply"), "{}", app.status);
         app.execute_input("/reply ừ".into(), false);
-        assert!(app.status.contains("Lan's “chào cả nhóm”"), "{}", app.status);
+        assert!(
+            app.status.contains("Lan's “chào cả nhóm”"),
+            "{}",
+            app.status
+        );
         wait(&mut app, "the reply's confirmation", &|a| {
             a.messages["222"].len() == 3 && !last(a).contains("sending")
         });
         assert!(last(&app).contains("reply to"), "{}", last(&app));
 
         app.execute_input("/react 👍".into(), false);
-        assert!(app.status.starts_with("Reacting 👍 to Lan's"), "{}", app.status);
-        wait(&mut app, "the reaction", &|a| a.messages["222"][1].body.contains("[👍]"));
+        assert!(
+            app.status.starts_with("Reacting 👍 to Lan's"),
+            "{}",
+            app.status
+        );
+        wait(&mut app, "the reaction", &|a| {
+            a.messages["222"][1].body.contains("[👍]")
+        });
         app.execute_input("/unreact".into(), false);
-        wait(&mut app, "the reaction removed", &|a| !a.messages["222"][1].body.contains('👍'));
+        wait(&mut app, "the reaction removed", &|a| {
+            !a.messages["222"][1].body.contains('👍')
+        });
         app.execute_input("/react ❤ 3".into(), false);
-        wait(&mut app, "the refused reaction", &|a| a.status.starts_with("Reaction not done"));
+        wait(&mut app, "the refused reaction", &|a| {
+            a.status.starts_with("Reaction not done")
+        });
         app.execute_input("/react ❤ 9".into(), false);
         assert!(app.status.contains("not loaded"), "{}", app.status);
         app.execute_input("/react ❤ x".into(), false);
@@ -1725,8 +1808,14 @@ done
         assert!(app.status.contains("type an emoji"), "{}", app.status);
 
         app.execute_input("/edit ừ nhé".into(), false);
-        assert!(app.status.starts_with("Changing your “ừ”"), "{}", app.status);
-        wait(&mut app, "the edit", &|a| last(a).contains("ừ nhé") && last(a).contains("(edited)"));
+        assert!(
+            app.status.starts_with("Changing your “ừ”"),
+            "{}",
+            app.status
+        );
+        wait(&mut app, "the edit", &|a| {
+            last(a).contains("ừ nhé") && last(a).contains("(edited)")
+        });
 
         app.execute_input("/unsend".into(), false);
         assert!(app.status.contains("again within 10 s"), "{}", app.status);
@@ -1765,7 +1854,10 @@ done
         app.scroll_up(8);
         assert_eq!(app.scroll_from_bottom, 10, "not past the top");
         app.project_messages(&ConversationId("1".into()));
-        assert_eq!(app.scroll_from_bottom, 10, "a new message does not pull the view down");
+        assert_eq!(
+            app.scroll_from_bottom, 10,
+            "a new message does not pull the view down"
+        );
         app.max_scroll.set(6);
         app.scroll_down(2);
         assert_eq!(app.scroll_from_bottom, 4, "down counts from the real top");
@@ -1775,7 +1867,7 @@ done
 
     #[test]
     fn scrolling_past_the_top_asks_for_older_messages() {
-        use crate::aio_core::{Account, AccountId, Capabilities, Conversation, ConnectorEvent};
+        use crate::aio_core::{Account, AccountId, Capabilities, ConnectorEvent, Conversation};
         use crate::connector::HostEvent;
         use crate::platform::Platform;
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1796,9 +1888,19 @@ done
             },
             std::time::Instant::now(),
         );
-        let mut app = App::new_direct(session, true, None, PlatformFilter::All, DEFAULT_INLINE_LINES, d);
+        let mut app = App::new_direct(
+            session,
+            true,
+            None,
+            PlatformFilter::All,
+            DEFAULT_INLINE_LINES,
+            d,
+        );
         let id = ConversationId("1".into());
-        let send = |e| tx.send((std::time::Instant::now(), HostEvent::Event(e))).unwrap();
+        let send = |e| {
+            tx.send((std::time::Instant::now(), HostEvent::Event(e)))
+                .unwrap()
+        };
         send(ConnectorEvent::Conversations {
             account: AccountId("100".into()),
             conversations: vec![Conversation {
