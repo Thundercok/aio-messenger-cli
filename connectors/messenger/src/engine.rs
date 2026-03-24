@@ -403,11 +403,20 @@ impl Engine {
                     );
                 }
                 for msg in map::messages(&calls, sync_group, &self.me, &self.dir) {
-                    if matches!(&msg.content, WireContent::Unsupported { kind } if kind == "unsent") {
+                    let unsent =
+                        matches!(&msg.content, WireContent::Unsupported { kind } if kind == "unsent");
+                    if unsent {
                         self.confirm(&msg.id, |k| *k == ActionKind::Unsend);
                     }
+                    // A new version of a message already passed on (removed, or changed) is
+                    // news now, even when it is as old as the page being fetched.
+                    let update = unsent
+                        || self
+                            .known
+                            .get(&msg.id)
+                            .is_some_and(|k| k.content != msg.content);
                     self.remember(&msg);
-                    self.route(msg, sync_group, &mut out);
+                    self.route(msg, sync_group, update, &mut out);
                 }
                 // An edit names only the message: place it through what was seen of it.
                 for e in calls.iter().filter_map(|op| ops::edit(op)) {
@@ -542,7 +551,7 @@ impl Engine {
         out
     }
 
-    fn route(&mut self, msg: WireMessage, sync_group: u8, out: &mut Output) {
+    fn route(&mut self, msg: WireMessage, sync_group: u8, update: bool, out: &mut Output) {
         // A send's echo first: it may land while that thread's history is being fetched.
         if msg.from_me
             && let WireContent::Text { text } = &msg.content
@@ -566,7 +575,9 @@ impl Engine {
         {
             // Newer than the fetch, or than the page asked for: live traffic, shown now
             // rather than held for the page (or dropped by its filter).
-            let live = msg.ts_ms > f.started_ms || f.req.before_ms.is_some_and(|b| msg.ts_ms >= b);
+            let live = update
+                || msg.ts_ms > f.started_ms
+                || f.req.before_ms.is_some_and(|b| msg.ts_ms >= b);
             if !live {
                 f.buffer.push(msg);
                 return;
@@ -1198,6 +1209,32 @@ mod tests {
             },
         );
         assert!(matches!(&out.events[..], [WireEvent::ActionFailed { error, .. }] if error.contains("not connected")));
+    }
+
+    #[test]
+    fn a_removal_during_that_chats_history_fetch_is_not_lost() {
+        let (mut e, now) = engine();
+        e.on_event(sync(vec![message("222", "mid.old", "200", TS - 10_000, Some("x"))]), now, TS);
+        // A page of older messages is being fetched; the removal names an old message.
+        history(&mut e, now, "222", Some(TS - 5_000));
+        let mut gone = match message("222", "mid.old", "200", TS - 10_000, None) {
+            Value::Array(v) => v,
+            _ => unreachable!(),
+        };
+        gone.resize(21, Value::Null);
+        gone[19] = Value::Bool(true);
+        let out = e.on_event(sync(vec![Value::Array(gone)]), now, TS);
+        assert!(out.events.iter().any(|ev| matches!(ev, WireEvent::Received { message }
+            if message.id == "mid.old"
+                && matches!(&message.content, WireContent::Unsupported { kind } if kind == "unsent"))),
+            "{:?}", out.events);
+        // A message not seen before still belongs to the page.
+        let out = e.on_event(
+            sync(vec![message("222", "mid.old2", "200", TS - 9_000, Some("y"))]),
+            now,
+            TS,
+        );
+        assert!(out.events.is_empty(), "{:?}", out.events);
     }
 
     #[test]

@@ -19,7 +19,7 @@ The connector needs Rust 1.100 or newer (rustup reads `connectors/messenger/rust
 
 Commands in direct mode: `/older` (or scroll up at the top) for earlier messages, `/more`
 for older chats, `/retry` to send the last failed message again, `/reconnect` after the
-connector stopped, `/o` and `/s` to open or save the newest attachment
+connector stopped, `/o` and `/s` to open or save the newest attachment (`/o 2` for the one before)
 (`~/Downloads/messenger`), `/status` for timings. `AIO_BELL=0` turns off the terminal bell
 for new messages.
 

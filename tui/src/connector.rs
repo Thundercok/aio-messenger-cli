@@ -352,6 +352,7 @@ pub fn status_from_wire(status: WireStatus, attempt: u32, detail: Option<String>
         WireStatus::Connected => ConnectionStatus::Connected,
         WireStatus::Reconnecting => ConnectionStatus::Reconnecting {
             attempt: attempt.max(1),
+            detail: detail.filter(|d| !d.trim().is_empty()),
         },
         WireStatus::AuthExpired => ConnectionStatus::AuthExpired,
         WireStatus::Disconnected => ConnectionStatus::Disconnected,
@@ -687,7 +688,7 @@ mod tests {
         assert!(matches!(&messages[1].content, MessageContent::Image(m) if m.mime == "image/jpeg"));
         assert!(messages[1].from_me);
         assert!(matches!(&events[6], HostEvent::Event(ConnectorEvent::SendConfirmed { local: LocalId(7), .. })));
-        assert!(matches!(&events[8], HostEvent::Event(ConnectorEvent::Status { status: ConnectionStatus::Reconnecting { attempt: 2 }, .. })));
+        assert!(matches!(&events[8], HostEvent::Event(ConnectorEvent::Status { status: ConnectionStatus::Reconnecting { attempt: 2, detail: Some(d) }, .. }) if d.contains("end of stream")));
         assert!(matches!(&events[9], HostEvent::Event(ConnectorEvent::Status { status: ConnectionStatus::AuthExpired, .. })));
         let n = events.len();
         let HostEvent::Event(ConnectorEvent::Received(edited)) = &events[n - 4] else {
@@ -782,6 +783,7 @@ mod tests {
             HELLO,
             r#"{"v":1,"event":"status","status":"auth_expired"}"#,
             r#"{"v":1,"event":"status","status":"reconnecting","attempt":2}"#,
+            r#"{"v":1,"event":"status","status":"reconnecting","attempt":3,"detail":"gateway: end of stream"}"#,
             r#"{"v":1,"event":"status","status":"failed","detail":"gateway closed"}"#,
         ]);
         let st: Vec<ConnectionStatus> = evs[1..]
@@ -795,7 +797,11 @@ mod tests {
             st,
             [
                 ConnectionStatus::AuthExpired,
-                ConnectionStatus::Reconnecting { attempt: 2 },
+                ConnectionStatus::Reconnecting { attempt: 2, detail: None },
+                ConnectionStatus::Reconnecting {
+                    attempt: 3,
+                    detail: Some("gateway: end of stream".into())
+                },
                 ConnectionStatus::Failed("gateway closed".into()),
             ]
         );

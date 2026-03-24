@@ -39,7 +39,8 @@ pub enum ConnectionStatus {
     Disconnected,
     Connecting,
     Connected,
-    Reconnecting { attempt: u32 },
+    /// `detail`: why the connection was lost, in words safe to show.
+    Reconnecting { attempt: u32, detail: Option<String> },
     /// The session needs a human to sign in again; retrying will not help.
     AuthExpired,
     Failed(String),
@@ -697,7 +698,14 @@ impl Store {
                     return vec![];
                 };
                 for m in messages {
-                    if !conv.insert(m) {
+                    // A page may carry a newer version of a message already shown (edited
+                    // or removed while this host was not listening).
+                    let changed = if conv.ids.contains(&m.id) {
+                        conv.update(&m)
+                    } else {
+                        conv.insert(m)
+                    };
+                    if !changed {
                         self.metrics.incr(metric::DUPLICATE_EVENTS);
                     }
                 }
@@ -1098,7 +1106,7 @@ mod tests {
             s.apply(
                 ConnectorEvent::Status {
                     account: acc(),
-                    status: ConnectionStatus::Reconnecting { attempt },
+                    status: ConnectionStatus::Reconnecting { attempt, detail: None },
                 },
                 t0,
             );
@@ -1252,6 +1260,37 @@ mod tests {
         assert!(s.apply(react("1", ""), t).is_empty());
         let r = &s.messages(&ConversationId("a".into()))[0].reactions;
         assert_eq!(r, &vec![("2".to_string(), "❤".to_string())]);
+    }
+
+    #[test]
+    fn a_history_page_updates_messages_already_shown() {
+        let (mut s, t) = store_with(vec![conv("a", 1)]);
+        let a = ConversationId("a".into());
+        let page = |text: &str| ConnectorEvent::History {
+            conversation: a.clone(),
+            messages: vec![msg("a", "m1", 1, false), {
+                let mut m = msg("a", "m2", 2, false);
+                m.content = MessageContent::Text(text.into());
+                m
+            }],
+            reached_start: false,
+        };
+        s.apply(page("old"), t);
+        s.apply(page("new"), t);
+        let shown = s.messages(&a);
+        assert_eq!(shown.len(), 2);
+        assert_eq!(shown[1].content, MessageContent::Text("new".into()));
+        let mut gone = msg("a", "m2", 2, false);
+        gone.content = MessageContent::Unsupported("unsent".into());
+        s.apply(
+            ConnectorEvent::History {
+                conversation: a.clone(),
+                messages: vec![gone],
+                reached_start: false,
+            },
+            t,
+        );
+        assert_eq!(s.messages(&a)[1].content, MessageContent::Unsupported("unsent".into()));
     }
 
     #[test]
