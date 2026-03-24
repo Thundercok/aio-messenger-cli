@@ -84,6 +84,8 @@ pub struct App {
     bell: bool,
     /// A first `/unsend`: which message, in which chat, until when a second one confirms.
     unsend_armed: Option<(String, crate::aio_core::MessageId, std::time::Instant)>,
+    /// Text for the terminal's clipboard (OSC 52), written with the next frame.
+    clipboard: Option<String>,
 }
 
 impl Drop for App {
@@ -161,6 +163,7 @@ impl App {
             focused: true,
             bell: false,
             unsend_armed: None,
+            clipboard: None,
         }
     }
 
@@ -807,6 +810,57 @@ impl App {
                 Err(e) => format!("Not restarted: {e}"),
             },
             "/p" | "/paste" | "/send" => "Sending files is not available in direct mode yet".into(),
+            "/link" | "/copy" => {
+                let Some(rid) = self.current_room.clone() else {
+                    return true;
+                };
+                let n = match msg.split_whitespace().nth(1).map(str::parse::<usize>) {
+                    None => 1,
+                    Some(Ok(n)) if n >= 1 => n,
+                    Some(_) => {
+                        self.status = format!("{cmd} N counts back from the newest: 1, 2, 3…");
+                        return true;
+                    }
+                };
+                let id = ConversationId(rid);
+                let d = self.direct.as_ref().expect("direct mode");
+                if cmd == "/link" {
+                    let found = d
+                        .store
+                        .messages(&id)
+                        .iter()
+                        .rev()
+                        .filter_map(|m| match &m.content {
+                            crate::aio_core::MessageContent::Text(t) => Some(direct::links(t)),
+                            _ => None,
+                        })
+                        .flat_map(|l| l.into_iter().rev())
+                        .nth(n - 1);
+                    match found {
+                        Some(url) => {
+                            open_path(std::path::Path::new(&url));
+                            format!("Opening {url}")
+                        }
+                        None if n == 1 => "No link in the loaded messages of this chat".into(),
+                        None => "Not that many links in the loaded messages of this chat".into(),
+                    }
+                } else {
+                    match d.target(&id, Target::Nth(n)) {
+                        Ok(m) => match &m.content {
+                            crate::aio_core::MessageContent::Text(t) if t.len() <= 64 * 1024 => {
+                                let what = direct::preview(m);
+                                self.clipboard = Some(t.clone());
+                                format!("Copied {what} (through the terminal; some terminals ask first or do not allow it)")
+                            }
+                            crate::aio_core::MessageContent::Text(_) => {
+                                "Too long for the terminal clipboard".into()
+                            }
+                            _ => "Only text can be copied; /s saves attachments".into(),
+                        },
+                        Err(e) => format!("Nothing copied: {e}"),
+                    }
+                }
+            }
             "/react" | "/unreact" | "/reply" | "/edit" | "/unsend" => {
                 let Some(rid) = self.current_room.clone() else {
                     return true;
@@ -830,7 +884,8 @@ impl App {
                 }
             }
             "/help" | "/?" => "direct · /reply TEXT · /react 👍 [N] · /unreact [N] · /edit TEXT · \
-                               /unsend · /older /more history · /retry · /reconnect · /o /s media \
+                               /unsend · /link [N] · /copy [N] · /older /more history · /retry · \
+                               /reconnect · /o /s [N] media \
                                · /status · Alt+Enter new line · /lines N · ^O pick · ^F full · /q"
                 .into(),
             _ => return false,
@@ -1150,6 +1205,11 @@ impl App {
             .scroll_from_bottom
             .min(self.max_scroll.get())
             .saturating_sub(n);
+    }
+
+    /// Text owed to the terminal clipboard; clears it.
+    pub fn take_clipboard(&mut self) -> Option<String> {
+        self.clipboard.take()
     }
 
     /// Whether a terminal bell is owed; clears it.
@@ -1631,7 +1691,16 @@ done
         let last = |a: &App| a.messages["222"].last().map(|m| m.body.clone()).unwrap_or_default();
         wait(&mut app, "history", &|a| a.messages.get("222").is_some_and(|m| m.len() == 2));
 
-        // Nothing of mine has a server id yet besides mid.0; edits go to my newest.
+        app.execute_input("/copy 2".into(), false);
+        assert_eq!(app.take_clipboard().as_deref(), Some("của tôi"));
+        assert!(app.status.starts_with("Copied your “của tôi”"), "{}", app.status);
+        app.execute_input("/copy 7".into(), false);
+        assert!(app.status.starts_with("Nothing copied"), "{}", app.status);
+        app.execute_input("/link".into(), false);
+        assert!(app.status.contains("No link"), "{}", app.status);
+        app.execute_input("/link x".into(), false);
+        assert!(app.status.contains("counts back"), "{}", app.status);
+
         app.execute_input("/reply".into(), false);
         assert!(app.status.contains("type the reply"), "{}", app.status);
         app.execute_input("/reply ừ".into(), false);
