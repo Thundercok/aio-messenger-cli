@@ -67,7 +67,7 @@ pub fn capabilities(encrypted: bool) -> WireCapabilities {
         send_attachment: false,
         react: !encrypted,
         full_history: !encrypted,
-        open_marks_read: false,
+        open_marks_read: !encrypted,
     }
 }
 

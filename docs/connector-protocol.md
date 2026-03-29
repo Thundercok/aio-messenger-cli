@@ -24,6 +24,7 @@ encoder generated.
 | `react` | `conversation`, `message`, `emoji` (empty removes this account's reaction) | `reaction` from this account, or `action_failed` |
 | `edit` | `conversation`, `message` (one of this account's), `text` | `received` with `edited`, or `action_failed` |
 | `unsend` | `conversation`, `message` (one of this account's) | `received` with `unsupported` kind `unsent`, or `action_failed` |
+| `mark_read` | `conversation`, `up_to_ms` | nothing; ignored where `open_marks_read` is false or the time is not newer than the last one |
 | `shutdown` | | the connector emits `status disconnected` and exits 0 |
 
 AIO closes stdin and kills the process 2 s after `shutdown` if it has not exited.
@@ -55,7 +56,7 @@ ends; AIO does not ring for a muted chat) and `capabilities`:
 | `send_attachment` | Files can be sent. |
 | `react` | Reactions can be sent. |
 | `full_history` | `load_history` returns real pages. |
-| `open_marks_read` | Opening the conversation may mark it read on the server. |
+| `open_marks_read` | The connector takes `mark_read`: AIO marks the chat it shows read on the server while the terminal has focus. |
 
 A message is `id`, `conversation`, `sender`, `from_me`, `ts_ms`, `content`, and optionally
 `reply_to` (the id it answers) and `edited` (true when `content` is a later version: AIO

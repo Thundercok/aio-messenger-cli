@@ -21,7 +21,8 @@ Commands in direct mode: `/older` (or scroll up at the top) for earlier messages
 for older chats, `/retry` to send the last failed message again, `/reconnect` after the
 connector stopped, `/o` and `/s` to open or save the newest attachment (`/o 2` for the one before)
 (`~/Downloads/messenger`), `/status` for timings. `AIO_BELL=0` turns off the terminal bell
-for new messages. Chats you muted in Messenger show 🔕 and do not ring (read from Messenger's
+for new messages. The chat on screen is marked read on Messenger while the terminal has focus, as the app does
+(`AIO_READ_RECEIPTS=0` turns that off; not yet tried on a real account). Chats you muted in Messenger show 🔕 and do not ring (read from Messenger's
 thread list; not yet tried on a real account).
 
 - `/reply TEXT` answers the newest message from someone else.

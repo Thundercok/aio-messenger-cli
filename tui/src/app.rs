@@ -619,6 +619,13 @@ impl App {
 
     pub fn handle_events(&mut self) {
         self.poll_direct();
+        if let (true, Some(d), Some(cur)) = (
+            self.focused,
+            self.direct.as_mut(),
+            self.current_room.as_ref(),
+        ) {
+            d.mark_read(&ConversationId(cur.clone()));
+        }
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
                 UiEvent::RoomsLoaded(mut rooms) => {
@@ -1579,6 +1586,73 @@ mod tests {
 
     /// Direct mode end to end against a fake connector process: list, open, history,
     /// send and its confirmation, a live message, and the refusals, with no Matrix thread.
+    #[cfg(unix)]
+    #[test]
+    fn the_shown_chat_is_marked_read_once_per_newest_message_and_only_when_focused() {
+        use crate::connector::ConnectorHost;
+        use std::process::Stdio;
+        use std::time::{Duration, Instant};
+
+        let log = std::env::temp_dir().join(format!("aio-mark-read-{}", std::process::id()));
+        let _ = std::fs::remove_file(&log);
+        const CAPS: &str = r#"{"send_text":true,"send_attachment":false,"react":true,"full_history":true,"open_marks_read":true}"#;
+        let script = format!(
+            r#"echo '{{"v":1,"event":"hello","platform":"messenger","account":"100"}}'
+echo '{{"v":1,"event":"status","status":"connected"}}'
+echo '{{"v":1,"event":"conversations","conversations":[{{"id":"222","title":"Team","is_group":true,"last_activity_ms":20,"capabilities":{CAPS}}}]}}'
+while IFS= read -r line; do
+  case "$line" in
+    *'"cmd":"load_history"'*) echo '{{"v":1,"event":"history","conversation":"222","reached_start":true,"messages":[{{"id":"mid.1","conversation":"222","sender":{{"id":"200","name":"Lan"}},"ts_ms":15,"content":{{"type":"text","text":"chào"}}}}]}}' ;;
+    *'"cmd":"mark_read"'*) printf '%s\n' "$line" >> '{log}' ;;
+    *'"cmd":"shutdown"'*) exit 0 ;;
+  esac
+done
+"#,
+            log = log.display()
+        );
+        let (tx, rx) = mpsc::channel();
+        let host = ConnectorHost::spawn("sh", &["-c".into(), script], Stdio::null(), tx).unwrap();
+        let session = Arc::new(SessionContext::new(
+            "direct:".into(),
+            direct::ME.into(),
+            SecretString::new(String::new()),
+            false,
+            false,
+        ));
+        let mut app = App::new_direct(
+            session,
+            true,
+            None,
+            PlatformFilter::All,
+            DEFAULT_INLINE_LINES,
+            Direct::with(Some(host), rx),
+        );
+        app.focused = false;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !app.messages.get("222").is_some_and(|m| !m.is_empty()) {
+            assert!(Instant::now() < deadline, "timed out waiting for history");
+            app.handle_events();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let lines = || {
+            std::thread::sleep(Duration::from_millis(150));
+            std::fs::read_to_string(&log).unwrap_or_default()
+        };
+        assert_eq!(lines(), "", "not focused: nothing marked");
+
+        app.focused = true;
+        for _ in 0..5 {
+            app.handle_events();
+        }
+        let got = lines();
+        assert_eq!(got.lines().count(), 1, "{got}");
+        assert!(
+            got.contains(r#""conversation":"222""#) && got.contains(r#""up_to_ms":15"#),
+            "{got}"
+        );
+        let _ = std::fs::remove_file(&log);
+    }
+
     #[cfg(unix)]
     #[test]
     fn direct_mode_against_a_fake_connector() {

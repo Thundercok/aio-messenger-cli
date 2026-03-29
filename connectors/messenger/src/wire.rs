@@ -202,6 +202,12 @@ pub enum WireCommand {
         conversation: String,
         message: String,
     },
+    /// Marks the conversation read on Messenger up to this time. Best effort: nothing comes
+    /// back, and it is ignored where `open_marks_read` is false or the time is not newer.
+    MarkRead {
+        conversation: String,
+        up_to_ms: i64,
+    },
     Shutdown,
 }
 
@@ -288,6 +294,13 @@ mod tests {
             WireCommand::Unsend {
                 conversation: "7".into(),
                 message: "mid.1".into(),
+            }
+        );
+        assert_eq!(
+            decode(r#"{"v":1,"cmd":"mark_read","conversation":"7","up_to_ms":12}"#).unwrap(),
+            WireCommand::MarkRead {
+                conversation: "7".into(),
+                up_to_ms: 12,
             }
         );
     }

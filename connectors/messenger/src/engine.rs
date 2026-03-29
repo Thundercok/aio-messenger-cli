@@ -32,6 +32,8 @@ pub const ACTION_TIMEOUT: Duration = Duration::from_secs(15);
 const REACT_LABEL: &str = "29";
 const EDIT_LABEL: &str = "742";
 const UNSEND_LABEL: &str = "33";
+/// `ThreadMarkReadTask` (mautrix-meta `socket/threads.go`): queue is the thread key.
+const MARK_READ_LABEL: &str = "21";
 /// `ThreadSourceType` MESSENGER_INBOX_IN_THREAD.
 const IN_THREAD: i64 = 65537;
 
@@ -111,6 +113,8 @@ pub struct Engine {
     more_pending: bool,
     known: HashMap<String, WireMessage>,
     known_order: VecDeque<String>,
+    /// Newest read mark sent per conversation, so repeats do not reach the gateway.
+    read_marks: HashMap<String, i64>,
 }
 
 /// Text as compared for a send's echo: Messenger may trim it and normalise line ends.
@@ -199,6 +203,7 @@ impl Engine {
             more_pending: false,
             known: HashMap::new(),
             known_order: VecDeque::new(),
+            read_marks: HashMap::new(),
         }
     }
 
@@ -404,6 +409,35 @@ impl Engine {
                 if self.connected {
                     self.more_pending = true;
                     self.start_next_history(now, wall_ms, &mut out);
+                }
+            }
+            WireCommand::MarkRead {
+                conversation,
+                up_to_ms,
+            } => {
+                let thread = self.dir.threads.get(&conversation);
+                let key: Option<i64> = conversation.parse().ok();
+                let newer = self
+                    .read_marks
+                    .get(&conversation)
+                    .is_none_or(|&prev| up_to_ms > prev);
+                if let (Some(t), Some(key)) = (thread, key)
+                    && !t.encrypted(&self.dir)
+                    && self.connected
+                    && !self.closed
+                    && up_to_ms > 0
+                    && newer
+                {
+                    out.tasks.push(Task {
+                        label: MARK_READ_LABEL,
+                        queue: key.to_string(),
+                        payload: serde_json::json!({
+                            "thread_id": key,
+                            "last_read_watermark_ts": up_to_ms,
+                            "sync_group": t.sync_group,
+                        }),
+                    });
+                    self.read_marks.insert(conversation, up_to_ms);
                 }
             }
             WireCommand::Shutdown => {}
@@ -1434,5 +1468,42 @@ mod tests {
         assert_eq!(t.payload["reference_thread_key"], 111);
         assert_eq!(t.payload["reference_activity_timestamp"], TS);
         assert_eq!(t.payload["sync_group"], 1);
+    }
+
+    #[test]
+    fn a_read_mark_goes_out_once_per_newer_time_and_never_to_encrypted_chats() {
+        let (mut e, now) = engine();
+        let mark = |e: &mut Engine, conversation: &str, up_to_ms: i64| {
+            act(
+                e,
+                now,
+                WireCommand::MarkRead {
+                    conversation: conversation.into(),
+                    up_to_ms,
+                },
+            )
+        };
+        let out = mark(&mut e, "222", TS + 10);
+        assert!(out.events.is_empty());
+        assert_eq!(out.tasks.len(), 1);
+        assert_eq!(out.tasks[0].label, MARK_READ_LABEL);
+        assert_eq!(out.tasks[0].queue, "222");
+        assert_eq!(
+            out.tasks[0].payload,
+            serde_json::json!({"thread_id": 222, "last_read_watermark_ts": TS + 10, "sync_group": 1})
+        );
+        assert!(
+            mark(&mut e, "222", TS + 10).tasks.is_empty(),
+            "same time again"
+        );
+        assert!(mark(&mut e, "222", TS + 5).tasks.is_empty(), "older");
+        assert_eq!(mark(&mut e, "222", TS + 11).tasks.len(), 1);
+        assert!(mark(&mut e, "111", TS + 10).tasks.is_empty(), "encrypted");
+        assert!(mark(&mut e, "999", TS + 10).tasks.is_empty(), "unknown");
+        e.on_disconnected();
+        assert!(
+            mark(&mut e, "222", TS + 20).tasks.is_empty(),
+            "not connected"
+        );
     }
 }
