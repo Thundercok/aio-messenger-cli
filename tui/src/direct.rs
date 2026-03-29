@@ -735,6 +735,32 @@ pub fn base64(bytes: &[u8]) -> String {
 }
 
 /// A few words of a message, to say which one a command acted on.
+/// Messages in `msgs` (oldest first) whose text or file name holds `query`, ignoring case
+/// and Vietnamese marks, newest first, each with its count back from the newest sent
+/// message: the `N` that `/copy N`, `/react N` and `/link` use.
+pub fn find<'a>(msgs: &'a [Message], query: &str) -> Vec<(usize, &'a Message)> {
+    let needle = crate::matrix::fold_vi(query.trim());
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    msgs.iter()
+        .rev()
+        .filter(|m| !m.id.0.starts_with("local:"))
+        .enumerate()
+        .filter(|(_, m)| {
+            let hay = match &m.content {
+                MessageContent::Text(t) => t.as_str(),
+                MessageContent::File(x) | MessageContent::Video(x) | MessageContent::Audio(x) => {
+                    &x.name
+                }
+                _ => return false,
+            };
+            crate::matrix::fold_vi(hay).contains(&needle)
+        })
+        .map(|(i, m)| (i + 1, m))
+        .collect()
+}
+
 pub fn preview(m: &Message) -> String {
     let text = match &m.content {
         MessageContent::Text(t) => t.split_whitespace().collect::<Vec<_>>().join(" "),

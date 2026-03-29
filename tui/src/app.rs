@@ -814,6 +814,40 @@ impl App {
                 Err(e) => format!("Not restarted: {e}"),
             },
             "/p" | "/paste" | "/send" => "Sending files is not available in direct mode yet".into(),
+            "/find" => {
+                let Some(rid) = self.current_room.clone() else {
+                    return true;
+                };
+                let query = msg.trim_start()["/find".len()..].trim();
+                let d = self.direct.as_ref().expect("direct mode");
+                let msgs = d.store.messages(&ConversationId(rid));
+                let hits = direct::find(msgs, query);
+                if query.is_empty() {
+                    "/find TEXT looks through the loaded messages of this chat".into()
+                } else if hits.is_empty() {
+                    format!(
+                        "Nothing with “{query}” in the {} loaded messages; /older loads more",
+                        msgs.len()
+                    )
+                } else {
+                    let shown: Vec<String> = hits
+                        .iter()
+                        .take(3)
+                        .map(|(n, m)| format!("{n}: {}", direct::preview(m)))
+                        .collect();
+                    let more = hits.len().saturating_sub(3);
+                    format!(
+                        "{} found (number = how far back, for /copy N /react N): {}{}",
+                        hits.len(),
+                        shown.join(" · "),
+                        if more > 0 {
+                            format!(" · {more} more")
+                        } else {
+                            String::new()
+                        }
+                    )
+                }
+            }
             "/link" | "/copy" => {
                 let Some(rid) = self.current_room.clone() else {
                     return true;
@@ -888,7 +922,7 @@ impl App {
                 }
             }
             "/help" | "/?" => "direct · /reply TEXT · /react 👍 [N] · /unreact [N] · /edit TEXT · \
-                               /unsend · /link [N] · /copy [N] · /older /more history · /retry · \
+                               /unsend · /find TEXT · /link [N] · /copy [N] · /older /more history · /retry · \
                                /reconnect · /o /s [N] media \
                                · /status · Alt+Enter new line · /lines N · ^O pick · ^F full · /q"
                 .into(),
@@ -1831,6 +1865,23 @@ done
         wait(&mut app, "history", &|a| {
             a.messages.get("222").is_some_and(|m| m.len() == 2)
         });
+
+        app.execute_input("/find CHAO".into(), false);
+        assert!(
+            app.status.starts_with("1 found") && app.status.contains("1: Lan's “chào cả nhóm”"),
+            "{}",
+            app.status
+        );
+        app.execute_input("/find  tôi ".into(), false);
+        assert!(app.status.contains("2: your “của tôi”"), "{}", app.status);
+        app.execute_input("/find xyz".into(), false);
+        assert!(
+            app.status.starts_with("Nothing with “xyz” in the 2 loaded"),
+            "{}",
+            app.status
+        );
+        app.execute_input("/find".into(), false);
+        assert!(app.status.starts_with("/find TEXT"), "{}", app.status);
 
         app.execute_input("/copy 2".into(), false);
         assert_eq!(app.take_clipboard().as_deref(), Some("của tôi"));
