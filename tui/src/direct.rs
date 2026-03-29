@@ -341,7 +341,13 @@ impl Direct {
                     _ => None,
                 };
                 let changes = self.store.apply(ev, at);
-                if let Some(c) = incoming.filter(|_| !changes.is_empty()) {
+                let now_ms = chrono::Utc::now().timestamp_millis();
+                let muted = |c: &ConversationId| {
+                    self.store
+                        .conversation(c)
+                        .is_some_and(|c| c.muted_at(now_ms))
+                };
+                if let Some(c) = incoming.filter(|c| !changes.is_empty() && !muted(c)) {
                     out.push((at, AppEvent::Incoming(c)));
                 }
                 if refresh.is_some() {
@@ -922,6 +928,7 @@ mod tests {
             unread_count: 0,
             unread_known: false,
             end_to_end_encrypted: !caps.send_text,
+            muted_until_ms: 0,
             capabilities: caps,
         }
     }
@@ -1303,5 +1310,34 @@ mod tests {
                 .any(|(_, e)| matches!(e, AppEvent::Incoming(_))),
             "edit"
         );
+    }
+
+    #[test]
+    fn a_muted_chat_does_not_ask_for_attention_until_the_mute_ends() {
+        let (tx, mut d) = feed();
+        let now = chrono::Utc::now().timestamp_millis();
+        let rings = |d: &mut Direct, tx: &mpsc::Sender<Timed>, muted: i64, id: &str| {
+            let mut c = conv("1", Capabilities::FULL);
+            c.muted_until_ms = muted;
+            ev(
+                tx,
+                ConnectorEvent::Conversations {
+                    account: AccountId("100".into()),
+                    conversations: vec![c],
+                },
+            );
+            d.poll();
+            ev(tx, ConnectorEvent::Received(plain(id)));
+            d.poll()
+                .iter()
+                .any(|(_, e)| matches!(e, AppEvent::Incoming(_)))
+        };
+        assert!(!rings(&mut d, &tx, -1, "m1"), "muted until turned off");
+        assert!(
+            !rings(&mut d, &tx, now + 60_000, "m2"),
+            "muted for a minute"
+        );
+        assert!(rings(&mut d, &tx, now - 60_000, "m3"), "mute already over");
+        assert!(rings(&mut d, &tx, 0, "m4"), "not muted");
     }
 }

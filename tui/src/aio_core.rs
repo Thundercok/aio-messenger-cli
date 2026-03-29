@@ -105,7 +105,15 @@ pub struct Conversation {
     /// False when the connector does not report unread counts: the core keeps its own.
     pub unread_known: bool,
     pub end_to_end_encrypted: bool,
+    /// 0: notifications on; negative: muted until turned off; otherwise muted until then (ms).
+    pub muted_until_ms: i64,
     pub capabilities: Capabilities,
+}
+
+impl Conversation {
+    pub fn muted_at(&self, now_ms: i64) -> bool {
+        self.muted_until_ms < 0 || self.muted_until_ms > now_ms
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -882,6 +890,7 @@ mod tests {
             unread_count: 0,
             unread_known: true,
             end_to_end_encrypted: false,
+            muted_until_ms: 0,
             capabilities: Capabilities::FULL,
         }
     }

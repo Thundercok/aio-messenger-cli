@@ -1113,6 +1113,7 @@ impl App {
         let Some(d) = self.direct.as_ref() else {
             return;
         };
+        let now = now_ms();
         let mut names = Vec::new();
         self.rooms = d
             .store
@@ -1124,11 +1125,12 @@ impl App {
                 }
                 Room {
                     id: c.id.0.clone(),
-                    name: if c.end_to_end_encrypted {
-                        format!("{} 🔒", c.title)
-                    } else {
-                        c.title.clone()
-                    },
+                    name: format!(
+                        "{}{}{}",
+                        c.title,
+                        if c.end_to_end_encrypted { " 🔒" } else { "" },
+                        if c.muted_at(now) { " 🔕" } else { "" }
+                    ),
                     last_ts: c.last_activity_ms,
                     source: c.platform,
                 }
@@ -1589,7 +1591,7 @@ mod tests {
         let script = format!(
             r#"echo '{{"v":1,"event":"hello","platform":"messenger","account":"100"}}'
 echo '{{"v":1,"event":"status","status":"connected"}}'
-echo '{{"v":1,"event":"conversations","conversations":[{{"id":"222","title":"Team","is_group":true,"last_activity_ms":20,"capabilities":{FULL}}},{{"id":"111","participants":[{{"id":"200","name":"Lan"}}],"e2ee":true,"last_activity_ms":10,"capabilities":{NONE}}}]}}'
+echo '{{"v":1,"event":"conversations","conversations":[{{"id":"222","title":"Team","is_group":true,"last_activity_ms":20,"capabilities":{FULL}}},{{"id":"111","participants":[{{"id":"200","name":"Lan"}}],"e2ee":true,"muted_until_ms":-1,"last_activity_ms":10,"capabilities":{NONE}}}]}}'
 while IFS= read -r line; do
   case "$line" in
     *'"cmd":"load_history"'*'"222"'*) echo '{{"v":1,"event":"history","conversation":"222","reached_start":true,"messages":[{{"id":"mid.1","conversation":"222","sender":{{"id":"200","name":"Lan"}},"ts_ms":15,"content":{{"type":"text","text":"chào cả nhóm"}}}}]}}' ;;
@@ -1629,7 +1631,7 @@ done
 
         wait(&mut app, "the list", &|a| a.rooms.len() == 2);
         assert_eq!(app.rooms[0].name, "Team", "most recent first");
-        assert_eq!(app.rooms[1].name, "Lan 🔒");
+        assert_eq!(app.rooms[1].name, "Lan 🔒 🔕");
         assert_eq!(
             app.current_room.as_deref(),
             Some("222"),
@@ -1913,6 +1915,7 @@ done
                 unread_count: 0,
                 unread_known: true,
                 end_to_end_encrypted: false,
+                muted_until_ms: 0,
                 capabilities: Capabilities::FULL,
             }],
         });
