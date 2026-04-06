@@ -84,6 +84,8 @@ pub struct App {
     unsend_armed: Option<(String, crate::aio_core::MessageId, std::time::Instant)>,
     /// Text for the terminal's clipboard (OSC 52), written with the next frame.
     clipboard: Option<String>,
+    /// A desktop notification owed to the terminal (`AIO_NOTIFY=1`): the chat's name only.
+    notification: Option<String>,
 }
 
 impl Drop for App {
@@ -162,6 +164,7 @@ impl App {
             bell: false,
             unsend_armed: None,
             clipboard: None,
+            notification: None,
         }
     }
 
@@ -1102,6 +1105,14 @@ impl App {
                     let here = self.current_room.as_deref() == Some(c.0.as_str());
                     if !here || !self.focused {
                         self.bell = bell_enabled();
+                        if notify_enabled() {
+                            let name = self
+                                .rooms
+                                .iter()
+                                .find(|r| r.id == c.0)
+                                .map_or("a chat", |r| r.name.as_str());
+                            self.notification = Some(notification_text(name));
+                        }
                     }
                 }
                 AppEvent::Restarting(wait) => {
@@ -1247,6 +1258,11 @@ impl App {
             .saturating_sub(n);
     }
 
+    /// A desktop notification owed to the terminal; clears it.
+    pub fn take_notification(&mut self) -> Option<String> {
+        self.notification.take()
+    }
+
     /// Text owed to the terminal clipboard; clears it.
     pub fn take_clipboard(&mut self) -> Option<String> {
         self.clipboard.take()
@@ -1374,6 +1390,19 @@ impl App {
 }
 
 /// `AIO_BELL=0` turns the bell for incoming messages off.
+/// `AIO_NOTIFY=1`: a desktop notification through the terminal (OSC 9: iTerm2, kitty,
+/// WezTerm, Ghostty). Off by default: other terminals may print it or ignore it.
+fn notify_enabled() -> bool {
+    std::env::var("AIO_NOTIFY").is_ok_and(|v| v == "1")
+}
+
+/// The notification names the chat and nothing from the message; control characters,
+/// which could end the escape sequence early, are dropped.
+fn notification_text(chat: &str) -> String {
+    let clean: String = chat.chars().filter(|c| !c.is_control()).take(60).collect();
+    format!("New message in {clean}")
+}
+
 fn bell_enabled() -> bool {
     std::env::var("AIO_BELL").map_or(true, |v| v != "0")
 }
@@ -1427,6 +1456,19 @@ fn direct_error_text(e: &AppError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_notification_names_the_chat_and_cannot_end_its_escape_early() {
+        assert_eq!(notification_text("Team 🔕"), "New message in Team 🔕");
+        assert_eq!(
+            notification_text("evil\x07\x1b]52;c;aGk=\x07"),
+            "New message in evil]52;c;aGk="
+        );
+        assert_eq!(
+            notification_text(&"x".repeat(100)).len(),
+            "New message in ".len() + 60
+        );
+    }
     use crate::work_client::{SecretString, DEFAULT_HOMESERVER, DEFAULT_USER_ID};
 
     fn test_app() -> App {
