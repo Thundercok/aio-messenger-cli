@@ -19,6 +19,7 @@ use ratatui::{
     Frame, Terminal, TerminalOptions, Viewport,
 };
 use std::{collections::HashMap, io, time::Duration};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::{
     app::{App, CommandAction, Focus, UiExit},
@@ -35,17 +36,55 @@ fn border_style(active: bool) -> Style {
     }
 }
 
-fn truncate_chars(s: &str, max_chars: usize) -> String {
-    let count = s.chars().count();
-    if count <= max_chars {
+/// Terminal columns `s` takes: emoji and CJK take two, combining marks none.
+fn cols(s: &str) -> usize {
+    UnicodeWidthStr::width(s)
+}
+
+/// `s` cut to at most `max` columns, ending in "…" when cut.
+fn truncate_chars(s: &str, max: usize) -> String {
+    if cols(s) <= max {
         return s.to_string();
     }
-    if max_chars <= 1 {
+    if max <= 1 {
         return "…".to_string();
     }
-    let mut out: String = s.chars().take(max_chars - 1).collect();
+    let mut out = String::new();
+    let mut used = 0;
+    for c in s.chars() {
+        let w = UnicodeWidthChar::width(c).unwrap_or(0);
+        if used + w > max - 1 {
+            break;
+        }
+        used += w;
+        out.push(c);
+    }
     out.push('…');
     out
+}
+
+/// The part of the input line to show in `max` columns so the cursor (after `cursor`
+/// characters) stays in view, and the cursor's column within it.
+fn input_window(shown: &str, cursor: usize, max: usize) -> (String, usize) {
+    let chars: Vec<char> = shown.chars().collect();
+    let cursor = cursor.min(chars.len());
+    let w = |c: &char| UnicodeWidthChar::width(*c).unwrap_or(0);
+    let mut start = 0;
+    let mut before: usize = chars[..cursor].iter().map(w).sum();
+    while before > max && start < cursor {
+        before -= w(&chars[start]);
+        start += 1;
+    }
+    let mut out = String::new();
+    let mut used = 0;
+    for c in &chars[start..] {
+        if used + w(c) > max + 1 {
+            break;
+        }
+        used += w(c);
+        out.push(*c);
+    }
+    (out, before)
 }
 
 /// Apply common readline editing keys to `app.input`. Returns true if handled.
@@ -215,11 +254,11 @@ fn draw_inline_header(f: &mut Frame, app: &App, area: Rect) {
         BridgeHealth::dot_width()
     };
     let right_w = 1
-        + filter_tag.chars().count()
+        + cols(&filter_tag)
         + if filter_tag.is_empty() { 0 } else { 1 }
         + health_w
-        + scroll_badge.chars().count()
-        + unread_badge.chars().count();
+        + cols(scroll_badge)
+        + cols(&unread_badge);
 
     let (badge_span, raw_name) = match app.selected_room() {
         Some(r) => (Some(r.source.badge_span()), r.name.as_str()),
@@ -231,7 +270,7 @@ fn draw_inline_header(f: &mut Frame, app: &App, area: Rect) {
         .saturating_sub(left_overhead + right_w + 2)
         .max(6);
     let shown_name = truncate_chars(raw_name, avail_for_name);
-    let left_w = left_overhead + shown_name.chars().count();
+    let left_w = left_overhead + cols(&shown_name);
     let rule_w = (area.width as usize).saturating_sub(left_w + right_w);
 
     let mut spans = vec![Span::styled("─ ", Style::default().fg(Color::DarkGray))];
@@ -315,7 +354,7 @@ fn run_inline_chat_picker(app: &mut App) -> io::Result<Option<usize>> {
                 .split(area);
 
             let filter_pill = format!("[{}]", app.platform_filter.label());
-            let prompt_prefix_w = 6 + filter_pill.chars().count() + 3;
+            let prompt_prefix_w = 6 + cols(&filter_pill) + 3;
             let prompt = Line::from(vec![
                 Span::styled(
                     "Chats ",
@@ -357,7 +396,7 @@ fn run_inline_chat_picker(app: &mut App) -> io::Result<Option<usize>> {
                     } else {
                         format!(" · {rel}")
                     };
-                    let used = 6 + count_str.chars().count() + rel_str.chars().count();
+                    let used = 6 + cols(&count_str) + cols(&rel_str);
                     let name_max = row_w.saturating_sub(used).max(6);
                     let mut spans = vec![
                         Span::styled(
@@ -416,7 +455,7 @@ fn run_inline_chat_picker(app: &mut App) -> io::Result<Option<usize>> {
                     .style(Style::default().fg(Color::DarkGray));
             f.render_widget(hint, rows[2]);
 
-            let cx = rows[0].x + (prompt_prefix_w + app.filter.chars().count()) as u16;
+            let cx = rows[0].x + (prompt_prefix_w + cols(&app.filter)) as u16;
             f.set_cursor_position((cx.min(rows[0].right().saturating_sub(1)), rows[0].y));
         })?;
 
@@ -574,10 +613,14 @@ pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
 
             let prompt_prefix = "› ";
             let max_in = rows[2].width.saturating_sub(3) as usize;
-            let chars: Vec<char> = app.input_display().chars().collect();
+            let masked = app.login_mode || app.input.starts_with("/login ");
+            let shown = if masked {
+                "•".repeat(app.input.chars().count())
+            } else {
+                app.input_display()
+            };
             let cursor_char = app.input[..app.cursor_byte].chars().count();
-            let scroll_x = cursor_char.saturating_sub(max_in);
-            let visible: String = chars.iter().skip(scroll_x).take(max_in + 1).collect();
+            let (visible, cursor_col) = input_window(&shown, cursor_char, max_in);
             let input_line = Line::from(vec![
                 Span::styled(
                     prompt_prefix,
@@ -588,11 +631,7 @@ pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
                 if app.input.is_empty() {
                     Span::styled("Message or /help…", Style::default().fg(Color::DarkGray))
                 } else {
-                    Span::raw(if app.login_mode || app.input.starts_with("/login ") {
-                        "•".repeat(visible.chars().count())
-                    } else {
-                        visible
-                    })
+                    Span::raw(visible)
                 },
             ]);
             f.render_widget(Paragraph::new(input_line), rows[2]);
@@ -618,7 +657,7 @@ pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
                 rows[3],
             );
 
-            let cx = rows[2].x + 2 + (cursor_char - scroll_x) as u16;
+            let cx = rows[2].x + 2 + cursor_col as u16;
             f.set_cursor_position((cx.min(rows[2].right().saturating_sub(1)), rows[2].y));
         })?;
 
@@ -844,7 +883,7 @@ fn draw_chats(f: &mut Frame, app: &mut App, area: Rect) {
             } else {
                 format!(" · {rel}")
             };
-            let used = 6 + count_str.chars().count() + rel_str.chars().count();
+            let used = 6 + cols(&count_str) + cols(&rel_str);
             let name_max = inner_w.saturating_sub(used).max(4);
             let mut spans = vec![
                 Span::styled(prefix, prefix_style),
@@ -981,18 +1020,20 @@ fn draw_input(f: &mut Frame, app: &App, area: Rect) {
 
     let inner = block.inner(area);
     let max_in = inner.width.saturating_sub(1) as usize;
-    let chars: Vec<char> = app.input_display().chars().collect();
+    let masked = app.login_mode || app.input.starts_with("/login ");
+    let shown = if masked {
+        "•".repeat(app.input.chars().count())
+    } else {
+        app.input_display()
+    };
     let cursor_char = app.input[..app.cursor_byte].chars().count();
-    let scroll_x = cursor_char.saturating_sub(max_in);
-    let visible: String = chars.iter().skip(scroll_x).take(max_in + 1).collect();
+    let (visible, cursor_col) = input_window(&shown, cursor_char, max_in);
 
     let text = if app.input.is_empty() && !active {
         Span::styled(
             "Press Enter or Tab to type…",
             Style::default().fg(Color::DarkGray),
         )
-    } else if app.login_mode || app.input.starts_with("/login ") {
-        Span::raw("•".repeat(visible.chars().count()))
     } else {
         Span::raw(visible)
     };
@@ -1000,7 +1041,7 @@ fn draw_input(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(p, area);
 
     if active && inner.width > 0 {
-        let x = inner.x + (cursor_char - scroll_x) as u16;
+        let x = inner.x + cursor_col as u16;
         f.set_cursor_position((x.min(inner.right().saturating_sub(1)), inner.y));
     }
 }
@@ -1228,6 +1269,31 @@ pub fn run_fullscreen(app: &mut App) -> io::Result<UiExit> {
 mod tests {
     use super::*;
     use crate::work_client::{SecretString, DEFAULT_HOMESERVER, DEFAULT_USER_ID};
+
+    #[test]
+    fn names_with_emoji_are_cut_by_columns_not_characters() {
+        assert_eq!(cols("Team 🔒 🔕"), 10);
+        assert_eq!(truncate_chars("Team 🔒 🔕", 10), "Team 🔒 🔕");
+        // Cutting by characters would leave "Team 🔒 …" at 9 columns but 8 characters,
+        // and "日本語チャット" would take twice the room it was given.
+        assert_eq!(truncate_chars("Team 🔒 🔕", 9), "Team 🔒 …");
+        assert_eq!(truncate_chars("日本語チャット", 7), "日本語…");
+        assert!(cols(&truncate_chars("日本語チャット", 7)) <= 7);
+        assert_eq!(truncate_chars("Tiếng Việt", 20), "Tiếng Việt");
+        assert_eq!(truncate_chars("abc", 1), "…");
+    }
+
+    #[test]
+    fn the_input_window_keeps_the_cursor_in_view_with_wide_characters() {
+        assert_eq!(input_window("chào", 4, 10), ("chào".into(), 4));
+        // Each emoji is two columns: five of them before the cursor need 10.
+        let (shown, col) = input_window("😀😀😀😀😀x", 5, 6);
+        assert_eq!(col, 6);
+        assert_eq!(shown, "😀😀😀x");
+        let (shown, col) = input_window("abcdef", 0, 3);
+        assert_eq!((shown.as_str(), col), ("abcd", 0));
+        assert_eq!(input_window("", 0, 5), (String::new(), 0));
+    }
 
     #[test]
     fn hides_download_hints_in_work_client_mode() {
