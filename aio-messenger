@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT="${0:A:h}"
+SELF="$0"
 BRIDGE="$ROOT/bridge"
 TUI_BIN="$ROOT/tui/target/release/messenger-tui"
 
@@ -11,6 +12,9 @@ TUI_BIN="$ROOT/tui/target/release/messenger-tui"
 ensure_built() {
   local bin="$1" manifest="$2"
   if command -v cargo >/dev/null 2>&1; then
+    if [[ ! -x "$bin" ]]; then
+      echo "aio-messenger: building ${bin:t} (the first build can take several minutes)..." >&2
+    fi
     # Build from the crate's directory so rustup applies its rust-toolchain.toml; with
     # --manifest-path alone rustup picks the toolchain from the caller's directory.
     (cd "${manifest:h}" && cargo build --release)
@@ -50,19 +54,29 @@ matrix_ready() {
 
 # What a bug report needs, without cookies or message text.
 direct_doctor() {
-  local bin="$1" sf log perms
+  local bin="$1" sf log perms verdict
   echo "rustc:     $(rustc --version 2>/dev/null || echo 'not found')"
   echo "rustup:    $(command -v rustup >/dev/null 2>&1 && echo yes || echo no)"
   echo "connector: $bin ($("$bin" --version 2>/dev/null || echo 'not runnable'))"
   sf=$(session_file)
+  if ! "$bin" --version >/dev/null 2>&1; then
+    verdict="the connector is not built; run $SELF --direct to see the build error"
+  fi
   if [[ -f "$sf" ]]; then
     # GNU stat first: BSD stat rejects -c, while GNU stat -f means "file system".
     perms=$(stat -c %a "$sf" 2>/dev/null || stat -f %Lp "$sf" 2>/dev/null || echo '?')
     echo "session:   $sf (mode $perms)"
     print -n "check:     "
-    "$bin" check 2>&1 || true
+    if [[ -n "${verdict:-}" ]]; then
+      echo "skipped"
+    elif "$bin" check 2>&1; then
+      : ${verdict:="ready; start with: $SELF --direct"}
+    else
+      : ${verdict:="the saved session did not open Messenger (signed out, or no network); sign in again with: $SELF --direct login --replace"}
+    fi
   else
-    echo "session:   none at $sf (run: aio-messenger --direct login)"
+    echo "session:   none at $sf"
+    : ${verdict:="not signed in yet; sign in with: $SELF --direct login"}
   fi
   log=$(connector_log)
   if [[ -f "$log" ]]; then
@@ -71,6 +85,7 @@ direct_doctor() {
   else
     echo "log:       none yet at $log"
   fi
+  echo "result:    $verdict"
 }
 
 export NO_PROXY="127.0.0.1,localhost"
@@ -124,6 +139,13 @@ if [[ "$mode" == direct ]]; then
       exit 0
       ;;
   esac
+  # Without a saved session the TUI could only show a sign-in error, so say what to do here.
+  if [[ ! -f "$(session_file)" ]] && (( ! ${@[(I)(-h|--help|-V|--version)]} )); then
+    echo "aio-messenger: no Messenger session yet. Sign in first:" >&2
+    echo "  $SELF --direct login" >&2
+    echo "(it opens a Chrome window; the session is saved to $(session_file))" >&2
+    exit 1
+  fi
   ensure_built "$TUI_BIN" "$ROOT/tui/Cargo.toml"
   export AIO_MESSENGER_CONNECTOR="$CONNECTOR_BIN"
   exec "$TUI_BIN" --direct "$@"
@@ -137,9 +159,11 @@ missing=()
 [[ -f "$BRIDGE/meta/config.yaml" ]] || missing+=("bridge/meta/config.yaml")
 command -v cargo >/dev/null 2>&1 || [[ -x "$TUI_BIN" ]] || missing+=("cargo (to build the TUI)")
 if (( ${#missing} )); then
-  echo "aio-messenger: missing:" >&2
+  echo "aio-messenger: nothing is set up yet. For Messenger, sign in once and start:" >&2
+  echo "  $SELF --direct login" >&2
+  echo "  $SELF --direct" >&2
+  echo "Matrix mode (--matrix) also needs these (README, section Matrix mode):" >&2
   printf '  - %s\n' "${missing[@]}" >&2
-  echo "For Messenger without Matrix: aio-messenger --direct login, then aio-messenger --direct" >&2
   exit 1
 fi
 
