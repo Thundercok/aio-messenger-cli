@@ -23,6 +23,20 @@ use crate::{
 
 pub const MIN_INLINE_LINES: u16 = 6;
 pub const DEFAULT_INLINE_LINES: u16 = 10;
+
+/// What /help shows in direct mode, one entry per line, most used first.
+pub const DIRECT_HELP: [&str; 10] = [
+    "Type a message and press Enter · Alt+Enter new line · a paste keeps its line breaks",
+    "/reply TEXT · /react 👍 [N] · /unreact [N] · /edit TEXT · /unsend (type it twice)",
+    "/o [N] open · /s [N] save an attachment · /link [N] open a link · /copy [N] copy text",
+    "N counts back from the newest message: 1 is the newest, 2 the one before",
+    "/find TEXT search the loaded messages · /older earlier messages · /more older chats",
+    "/mute [15m|1h|8h|1d|forever] · /unmute",
+    "/retry resend a failed message · /reconnect · /status timings",
+    "Keys: ←→ chat · ^O pick a chat · ^T filter · ^F dock or full screen · ^D quit",
+    "/lines N or /tall changes the dock height",
+    "AIO_NOTIFY=1 desktop notifications · AIO_BELL=0 no bell · AIO_READ_RECEIPTS=0 (README)",
+];
 pub const MAX_INLINE_LINES: u16 = 24;
 
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -73,6 +87,8 @@ pub struct App {
     pub cursor_byte: usize,
     pub scroll_from_bottom: u16,
     pub status: String,
+    /// The /help text, shown in place of the messages until the next Enter.
+    pub help: Option<Vec<String>>,
     /// Set in `--direct` mode: Messenger through the connector, and no Matrix at all.
     pub direct: Option<Direct>,
     /// Largest useful `scroll_from_bottom` for the chat as last drawn.
@@ -158,6 +174,7 @@ impl App {
             cursor_byte: 0,
             scroll_from_bottom: 0,
             status: "Loading chats…".into(),
+            help: None,
             direct: None,
             max_scroll: std::cell::Cell::new(u16::MAX),
             focused: true,
@@ -319,6 +336,7 @@ impl App {
 
     /// Execute one submitted input line (slash commands, login cookies, files, or text).
     pub fn execute_input(&mut self, msg: String, is_fullscreen: bool) -> CommandAction {
+        self.help = None;
         if self.direct.is_some() {
             // Cookie entry belongs to the Matrix bridge; direct mode never takes it here.
             self.login_mode = false;
@@ -963,11 +981,10 @@ impl App {
                     Err(e) => direct_error_text(&e),
                 }
             }
-            "/help" | "/?" => "direct · /reply TEXT · /react 👍 [N] · /unreact [N] · /edit TEXT · \
-                               /unsend · /mute [8h] /unmute · /find TEXT · /link [N] · /copy [N] · /older /more history · /retry · \
-                               /reconnect · /o /s [N] media \
-                               · /status · Alt+Enter new line · /lines N · ^O pick · ^F full · /q"
-                .into(),
+            "/help" | "/?" => {
+                self.help = Some(DIRECT_HELP.iter().map(|l| l.to_string()).collect());
+                "Help is shown above the input; Enter closes it".into()
+            }
             _ => return false,
         };
         true
@@ -2009,6 +2026,12 @@ done
         wait(&mut app, "the refusal", &|a| {
             a.status.starts_with("Mute change not done")
         });
+
+        app.execute_input("/help".into(), false);
+        let help = app.help.clone().expect("/help shows its lines");
+        assert!(help.iter().any(|l| l.contains("/mute")) && help.len() > 5);
+        app.execute_input("".into(), false);
+        assert!(app.help.is_none(), "Enter closes the help");
 
         app.execute_input("/find CHAO".into(), false);
         assert!(

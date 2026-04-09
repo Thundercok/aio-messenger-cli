@@ -13,7 +13,7 @@ use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{
-        Block, BorderType, Borders, List, ListItem, Padding, Paragraph, Scrollbar,
+        Block, BorderType, Borders, Clear, List, ListItem, Padding, Paragraph, Scrollbar,
         ScrollbarOrientation, ScrollbarState, Wrap,
     },
     Frame, Terminal, TerminalOptions, Viewport,
@@ -614,6 +614,11 @@ pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
                 );
             }
 
+            if let Some(help) = &app.help {
+                f.render_widget(Clear, msg_area);
+                draw_help(f, help, msg_area);
+            }
+
             let prompt_prefix = "› ";
             let max_in = rows[2].width.saturating_sub(3) as usize;
             let masked = app.login_mode || app.input.starts_with("/login ");
@@ -974,6 +979,11 @@ fn draw_messages(f: &mut Frame, app: &App, area: Rect) {
     let inner = block.inner(area);
     f.render_widget(block, area);
 
+    if let Some(help) = &app.help {
+        draw_help(f, help, inner);
+        return;
+    }
+
     let Some(rid) = &app.current_room else {
         return;
     };
@@ -1007,6 +1017,39 @@ fn draw_messages(f: &mut Frame, app: &App, area: Rect) {
             .style(Style::default().fg(Color::DarkGray));
         f.render_stateful_widget(sb, inner, &mut sb_state);
     }
+}
+
+fn draw_help(f: &mut Frame, help: &[String], area: Rect) {
+    let lines: Vec<Line> = fit_help(help, area.width as usize, area.height as usize)
+        .into_iter()
+        .map(Line::from)
+        .collect();
+    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
+}
+
+/// The help lines that fit `height` rows of `width` columns once wrapped; when some do not
+/// fit, the last row says how to see them.
+fn fit_help(help: &[String], width: usize, height: usize) -> Vec<String> {
+    const MORE: &str = "… more: /tall or ^F full screen";
+    let rows = |l: &str| cols(l).max(1).div_ceil(width.max(1));
+    let total: usize = help.iter().map(|l| rows(l)).sum();
+    if total <= height {
+        return help.to_vec();
+    }
+    let room = height.saturating_sub(rows(MORE));
+    let mut used = 0;
+    let mut out: Vec<String> = help
+        .iter()
+        .take_while(|l| {
+            used += rows(l);
+            used <= room
+        })
+        .cloned()
+        .collect();
+    if height > 0 {
+        out.push(MORE.into());
+    }
+    out
 }
 
 fn draw_input(f: &mut Frame, app: &App, area: Rect) {
@@ -1284,6 +1327,25 @@ mod tests {
         assert!(cols(&truncate_chars("日本語チャット", 7)) <= 7);
         assert_eq!(truncate_chars("Tiếng Việt", 20), "Tiếng Việt");
         assert_eq!(truncate_chars("abc", 1), "…");
+    }
+
+    #[test]
+    fn help_that_does_not_fit_ends_with_how_to_see_the_rest() {
+        let help: Vec<String> = ["one", "two", "three", "a line that wraps twice"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(fit_help(&help, 40, 10), help, "everything fits");
+        let short = fit_help(&help, 40, 3);
+        assert_eq!(short, ["one", "two", "… more: /tall or ^F full screen"]);
+        // At 12 columns the last line takes 2 rows: 5 rows hold it all, 4 do not, and the
+        // note itself takes 3 of them.
+        assert_eq!(fit_help(&help, 12, 5), help);
+        assert_eq!(
+            fit_help(&help, 12, 4),
+            ["one", "… more: /tall or ^F full screen"]
+        );
+        assert!(fit_help(&help, 40, 0).is_empty());
     }
 
     #[test]
