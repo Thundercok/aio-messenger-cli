@@ -34,6 +34,8 @@ const EDIT_LABEL: &str = "742";
 const UNSEND_LABEL: &str = "33";
 /// `ThreadMarkReadTask` (mautrix-meta `socket/threads.go`): queue is the thread key.
 const MARK_READ_LABEL: &str = "21";
+/// `MuteThreadTask` (mautrix-meta `socket/threads.go`): queue is the thread key.
+const MUTE_LABEL: &str = "144";
 /// `ThreadSourceType` MESSENGER_INBOX_IN_THREAD.
 const IN_THREAD: i64 = 65537;
 
@@ -71,6 +73,8 @@ enum ActionKind {
     React(String),
     Edit(String),
     Unsend,
+    /// Notifications off until then: negative for good, 0 back on.
+    Mute(i64),
 }
 
 impl ActionKind {
@@ -79,6 +83,7 @@ impl ActionKind {
             ActionKind::React(_) => "react",
             ActionKind::Edit(_) => "edit",
             ActionKind::Unsend => "unsend",
+            ActionKind::Mute(_) => "mute",
         }
     }
 }
@@ -440,9 +445,57 @@ impl Engine {
                     self.read_marks.insert(conversation, up_to_ms);
                 }
             }
+            WireCommand::Mute {
+                conversation,
+                until_ms,
+            } => self.mute(conversation, until_ms, now, &mut out),
             WireCommand::Shutdown => {}
         }
         out
+    }
+
+    fn mute(&mut self, conversation: String, until_ms: i64, now: Instant, out: &mut Output) {
+        let thread = self.dir.threads.get(&conversation);
+        let key: Option<i64> = conversation.parse().ok();
+        let why = match (thread, key) {
+            (None, _) | (_, None) => Some("unknown conversation"),
+            (Some(t), _) if t.encrypted(&self.dir) => {
+                Some("end-to-end encrypted chat: this connector cannot change its settings")
+            }
+            _ if self.closed => Some("signed out of Messenger: sign in again, then restart AIO"),
+            _ if !self.connected => Some("not connected to Messenger"),
+            _ => None,
+        };
+        if let Some(why) = why {
+            out.events.push(WireEvent::ActionFailed {
+                conversation,
+                message: String::new(),
+                action: "mute".into(),
+                error: why.into(),
+            });
+            return;
+        }
+        let (Some(t), Some(key)) = (thread, key) else {
+            return;
+        };
+        out.tasks.push(Task {
+            label: MUTE_LABEL,
+            queue: key.to_string(),
+            payload: serde_json::json!({
+                "thread_key": key,
+                "mailbox_type": 0,
+                "mute_expire_time_ms": until_ms,
+                "sync_group": t.sync_group,
+            }),
+        });
+        self.actions
+            .retain(|a| !(a.conversation == conversation && matches!(a.kind, ActionKind::Mute(_))));
+        self.actions.push(PendingAction {
+            conversation,
+            message: String::new(),
+            kind: ActionKind::Mute(until_ms),
+            deadline: now + ACTION_TIMEOUT,
+        });
     }
 
     pub fn on_event(&mut self, event: Event, now: Instant, wall_ms: i64) -> Output {
@@ -457,6 +510,13 @@ impl Engine {
                 let sync_group = u8::try_from(database).unwrap_or(map::INBOX);
                 let calls = ls::calls(&steps);
                 for key in self.dir.learn(&calls, sync_group) {
+                    if let Some(got) = self.dir.threads.get(&key).map(|t| t.muted_until_ms) {
+                        self.actions.retain(|a| {
+                            !(a.conversation == key
+                                && matches!(a.kind, ActionKind::Mute(want)
+                                    if want.signum() == got.signum()))
+                        });
+                    }
                     out.events.extend(
                         self.dir
                             .conversation(&key)
@@ -565,6 +625,8 @@ impl Engine {
                 queue: "unsend_message".into(),
                 payload: serde_json::json!({ "message_id": message }),
             },
+            // Settings of a whole chat go through `mute`, not a message action.
+            ActionKind::Mute(_) => return,
         };
         out.tasks.push(task);
         self.actions
@@ -1504,6 +1566,56 @@ mod tests {
         assert!(
             mark(&mut e, "222", TS + 20).tasks.is_empty(),
             "not connected"
+        );
+    }
+
+    #[test]
+    fn muting_a_chat_settles_when_messenger_reports_it_and_fails_loudly_otherwise() {
+        let (mut e, now) = engine();
+        let mute = |e: &mut Engine, conversation: &str, until_ms: i64| {
+            act(
+                e,
+                now,
+                WireCommand::Mute {
+                    conversation: conversation.into(),
+                    until_ms,
+                },
+            )
+        };
+        let out = mute(&mut e, "222", -1);
+        assert!(out.events.is_empty());
+        assert_eq!(out.tasks.len(), 1);
+        assert_eq!(out.tasks[0].label, MUTE_LABEL);
+        assert_eq!(out.tasks[0].queue, "222");
+        assert_eq!(
+            out.tasks[0].payload,
+            serde_json::json!({"thread_key": 222, "mailbox_type": 0, "mute_expire_time_ms": -1, "sync_group": 1})
+        );
+        let out = e.on_event(sync(vec![mute_row("222", "-1")]), now, TS);
+        assert!(
+            out.events.iter().any(|ev| matches!(ev,
+                WireEvent::ConversationUpdated { conversation } if conversation.muted_until_ms == -1)),
+            "{:?}",
+            out.events
+        );
+        assert!(
+            e.tick(now + ACTION_TIMEOUT, TS).events.is_empty(),
+            "settled by the echo"
+        );
+
+        mute(&mut e, "222", 0);
+        let late = e.tick(now + ACTION_TIMEOUT, TS).events;
+        assert!(
+            matches!(&late[..], [WireEvent::ActionFailed { action, message, .. }]
+                if action == "mute" && message.is_empty()),
+            "{late:?}"
+        );
+
+        let refused = mute(&mut e, "111", -1);
+        assert!(refused.tasks.is_empty());
+        assert!(
+            matches!(&refused.events[..], [WireEvent::ActionFailed { error, .. }]
+            if error.contains("encrypted"))
         );
     }
 }

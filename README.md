@@ -30,6 +30,7 @@ thread list; not yet tried on a real account).
 - `/react 👍` reacts to that message; `/react 👍 3` to the third newest; `/unreact [N]` removes yours.
 - `/edit TEXT` changes your newest sent message; `/unsend` (typed twice within 10 s) removes it for everyone.
 - `/link [N]` opens the newest (or N-th newest) link in the chat; `/copy [N]` copies a message's text through the terminal (OSC 52).
+- `/mute` silences the chat until you `/unmute` it; `/mute 15m`, `/mute 8h` or `/mute 1d` for a while. It changes the setting on Messenger too (not yet tried on a real account).
 - `/find TEXT` looks through the loaded messages of the chat, ignoring case and Vietnamese marks, and shows how far back each match is, for `/copy N` or `/react 👍 N`.
 - A pasted block keeps its line breaks; Alt+Enter adds one.
 

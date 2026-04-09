@@ -24,6 +24,7 @@ encoder generated.
 | `react` | `conversation`, `message`, `emoji` (empty removes this account's reaction) | `reaction` from this account, or `action_failed` |
 | `edit` | `conversation`, `message` (one of this account's), `text` | `received` with `edited`, or `action_failed` |
 | `unsend` | `conversation`, `message` (one of this account's) | `received` with `unsupported` kind `unsent`, or `action_failed` |
+| `mute` | `conversation`, `until_ms` (negative: until turned on; 0: on now; else the end in ms) | `conversation_updated` with that `muted_until_ms`, or `action_failed` with action `mute` and an empty `message` |
 | `mark_read` | `conversation`, `up_to_ms` | nothing; ignored where `open_marks_read` is false or the time is not newer than the last one |
 | `shutdown` | | the connector emits `status disconnected` and exits 0 |
 
@@ -42,7 +43,7 @@ AIO closes stdin and kills the process 2 s after `shutdown` if it has not exited
 | `send_confirmed` | `conversation`, `local`, `id` (server id), `ts_ms` |
 | `send_failed` | `conversation`, `local`, `error` |
 | `reaction` | `conversation`, `message`, `actor`, `emoji`: replaces that actor's earlier reaction; empty `emoji` removes it |
-| `action_failed` | `conversation`, `message`, `action` (`react`, `edit`, `unsend`), `error`: refused, or not confirmed within 15 s |
+| `action_failed` | `conversation`, `message` (empty for `mute`), `action` (`react`, `edit`, `unsend`, `mute`), `error`: refused, or not confirmed within 15 s |
 
 A conversation is `id`, `title` (optional; a 1:1 chat without one is named after its peer),
 `participants` (`id`, optional `name`), `last_activity_ms`, `unread` (optional: when absent AIO

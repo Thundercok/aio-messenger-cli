@@ -908,6 +908,45 @@ impl App {
                 };
                 self.message_action(cmd, rid, msg)
             }
+            "/mute" | "/unmute" => {
+                let Some(rid) = self.current_room.clone() else {
+                    return true;
+                };
+                let arg = msg.split_whitespace().nth(1).unwrap_or("");
+                let until = if cmd == "/unmute" {
+                    Ok(0)
+                } else {
+                    mute_until(arg, now_ms())
+                };
+                let name = self
+                    .rooms
+                    .iter()
+                    .find(|r| r.id == rid)
+                    .map_or_else(|| "this chat".to_owned(), |r| r.name.clone());
+                match until {
+                    Err(e) => e,
+                    Ok(until) => {
+                        use chrono::TimeZone;
+                        let d = self.direct.as_mut().expect("direct mode");
+                        match d.mute(&ConversationId(rid), until) {
+                            Err(e) => format!("Not done: {e}"),
+                            Ok(()) if until == 0 => {
+                                format!("Turning notifications for {name} back on…")
+                            }
+                            Ok(()) if until < 0 => {
+                                format!("Muting {name} until you turn it back on (/unmute)…")
+                            }
+                            Ok(()) => format!(
+                                "Muting {name} until {}…",
+                                chrono::Local
+                                    .timestamp_millis_opt(until)
+                                    .single()
+                                    .map_or_else(String::new, |t| t.format("%a %H:%M").to_string())
+                            ),
+                        }
+                    }
+                }
+            }
             "/status" | "/metrics" => {
                 let d = self.direct.as_ref().expect("direct mode");
                 let state = if d.running() { "running" } else { "stopped" };
@@ -925,7 +964,7 @@ impl App {
                 }
             }
             "/help" | "/?" => "direct · /reply TEXT · /react 👍 [N] · /unreact [N] · /edit TEXT · \
-                               /unsend · /find TEXT · /link [N] · /copy [N] · /older /more history · /retry · \
+                               /unsend · /mute [8h] /unmute · /find TEXT · /link [N] · /copy [N] · /older /more history · /retry · \
                                /reconnect · /o /s [N] media \
                                · /status · Alt+Enter new line · /lines N · ^O pick · ^F full · /q"
                 .into(),
@@ -1090,6 +1129,7 @@ impl App {
                         "react" => "Reaction",
                         "edit" => "Edit",
                         "unsend" => "Unsend",
+                        "mute" => "Mute change",
                         _ => "Action",
                     };
                     self.status = format!("{what} not done: {error}");
@@ -1403,6 +1443,28 @@ fn notification_text(chat: &str) -> String {
     format!("New message in {clean}")
 }
 
+/// `/mute` with nothing or `forever`: until turned back on (-1); `15m`, `8h`, `2d`: until
+/// then, as milliseconds since the epoch. At most a year.
+fn mute_until(arg: &str, now_ms: i64) -> Result<i64, String> {
+    let usage = "/mute [15m | 1h | 8h | 1d | forever], /unmute".to_string();
+    let arg = arg.trim().to_lowercase();
+    if arg.is_empty() || arg == "forever" {
+        return Ok(-1);
+    }
+    let cut = arg.char_indices().last().map_or(0, |(i, _)| i);
+    let (num, unit) = arg.split_at(cut);
+    let unit_ms: i64 = match unit {
+        "m" => 60_000,
+        "h" => 3_600_000,
+        "d" => 86_400_000,
+        _ => return Err(usage),
+    };
+    match num.parse::<i64>().ok().and_then(|n| n.checked_mul(unit_ms)) {
+        Some(ms) if (1..=365 * 86_400_000).contains(&ms) => Ok(now_ms + ms),
+        _ => Err(usage),
+    }
+}
+
 fn bell_enabled() -> bool {
     std::env::var("AIO_BELL").map_or(true, |v| v != "0")
 }
@@ -1456,6 +1518,28 @@ fn direct_error_text(e: &AppError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mute_durations_are_read_and_bounded() {
+        let now = 1_000_000;
+        assert_eq!(mute_until("", now), Ok(-1));
+        assert_eq!(mute_until("Forever", now), Ok(-1));
+        assert_eq!(mute_until("15m", now), Ok(now + 15 * 60_000));
+        assert_eq!(mute_until("8h", now), Ok(now + 8 * 3_600_000));
+        assert_eq!(mute_until("1d", now), Ok(now + 86_400_000));
+        for bad in [
+            "0h",
+            "-1h",
+            "h",
+            "2w",
+            "366d",
+            "1ờ",
+            "abc",
+            "9223372036854775807m",
+        ] {
+            assert!(mute_until(bad, now).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn a_notification_names_the_chat_and_cannot_end_its_escape_early() {
@@ -1863,6 +1947,8 @@ while IFS= read -r line; do
     *'"cmd":"react"'*'"emoji":""'*) echo '{{"v":1,"event":"reaction","conversation":"222","message":"mid.1","actor":"100","emoji":""}}' ;;
     *'"cmd":"react"'*) echo '{{"v":1,"event":"action_failed","conversation":"222","message":"mid.0","action":"react","error":"Messenger did not confirm it in time; it may still apply"}}' ;;
     *'"cmd":"edit"'*'"mid.5"'*) echo '{{"v":1,"event":"received","message":{{"id":"mid.5","conversation":"222","sender":{{"id":"100","name":"Me"}},"from_me":true,"ts_ms":40,"content":{{"type":"text","text":"ừ nhé"}},"reply_to":"mid.1","edited":true}}}}' ;;
+    *'"cmd":"mute"'*'"until_ms":-1'*) echo '{{"v":1,"event":"conversation_updated","conversation":{{"id":"222","title":"Team","is_group":true,"last_activity_ms":20,"muted_until_ms":-1,"capabilities":{FULL}}}}}' ;;
+    *'"cmd":"mute"'*) echo '{{"v":1,"event":"action_failed","conversation":"222","message":"","action":"mute","error":"Messenger did not confirm it in time; it may still apply"}}' ;;
     *'"cmd":"unsend"'*'"mid.5"'*) echo '{{"v":1,"event":"received","message":{{"id":"mid.5","conversation":"222","sender":{{"id":"100","name":"Me"}},"from_me":true,"ts_ms":40,"content":{{"type":"unsupported","kind":"unsent"}}}}}}' ;;
     *'"cmd":"shutdown"'*) exit 0 ;;
   esac
@@ -1906,6 +1992,22 @@ done
         };
         wait(&mut app, "history", &|a| {
             a.messages.get("222").is_some_and(|m| m.len() == 2)
+        });
+
+        app.execute_input("/mute 2w".into(), false);
+        assert!(app.status.starts_with("/mute [15m"), "{}", app.status);
+        app.execute_input("/mute".into(), false);
+        assert!(
+            app.status
+                .starts_with("Muting Team until you turn it back on"),
+            "{}",
+            app.status
+        );
+        wait(&mut app, "the mute", &|a| a.rooms[0].name == "Team 🔕");
+        app.execute_input("/unmute".into(), false);
+        assert!(app.status.contains("back on"), "{}", app.status);
+        wait(&mut app, "the refusal", &|a| {
+            a.status.starts_with("Mute change not done")
         });
 
         app.execute_input("/find CHAO".into(), false);

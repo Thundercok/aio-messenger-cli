@@ -248,6 +248,11 @@ pub enum Command {
         conversation: ConversationId,
         up_to_ms: i64,
     },
+    /// Notifications off until then (negative: until turned on; 0: on now).
+    Mute {
+        conversation: ConversationId,
+        until_ms: i64,
+    },
 }
 
 /// What changed, so the UI redraws only that.
