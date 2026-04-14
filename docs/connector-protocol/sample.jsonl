@@ -11,4 +11,6 @@
 {"v":1,"event":"received","message":{"id":"mid.1","conversation":"222","sender":{"id":"200","name":"Lan"},"from_me":false,"ts_ms":1765000000001,"content":{"type":"text","text":"chào cả nhóm!"},"reply_to":"mid.0","edited":true}}
 {"v":1,"event":"reaction","conversation":"222","message":"mid.1","actor":"100","emoji":"❤"}
 {"v":1,"event":"reaction","conversation":"222","message":"mid.1","actor":"100","emoji":""}
+{"v":1,"event":"read_by","conversation":"222","reader":"200","up_to_ms":1765000000001}
+{"v":1,"event":"typing","conversation":"222","sender":"200","typing":true}
 {"v":1,"event":"action_failed","conversation":"222","message":"mid.4","action":"edit","error":"Messenger did not confirm it in time; it may still apply"}

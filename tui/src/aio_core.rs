@@ -198,6 +198,18 @@ pub enum ConnectorEvent {
         actor: String,
         emoji: String,
     },
+    /// `reader` read the chat up to `up_to_ms`.
+    ReadBy {
+        conversation: ConversationId,
+        reader: String,
+        up_to_ms: i64,
+    },
+    /// `sender` started or stopped typing.
+    Typing {
+        conversation: ConversationId,
+        sender: String,
+        typing: bool,
+    },
     /// A reaction, edit or unsend did not go through (or was not confirmed).
     ActionFailed {
         conversation: ConversationId,
@@ -270,6 +282,20 @@ pub enum CoreError {
 }
 
 const METRIC_WINDOW: usize = 256;
+
+/// How long one typing signal is shown without a new one.
+pub const TYPING_FOR: Duration = Duration::from_secs(6);
+
+/// A member's name from the chat's member list, else from a message they sent.
+fn participant_name(c: &ConvState, id: &str) -> String {
+    c.meta
+        .participants
+        .iter()
+        .chain(c.messages.iter().rev().map(|m| &m.sender))
+        .find(|p| p.id == id && !p.display_name.trim().is_empty() && p.display_name != id)
+        .map(|p| p.display_name.clone())
+        .unwrap_or_else(|| "someone".into())
+}
 /// How far apart a failed local copy and the server's echo of it may be.
 const FAILED_COPY_WINDOW_MS: i64 = 5 * 60 * 1000;
 
@@ -347,6 +373,10 @@ struct ConvState {
     stale: bool,
     reached_start: bool,
     last_access: u64,
+    /// How far each other person has read.
+    read_by: HashMap<String, i64>,
+    /// Who was last seen typing, and when.
+    typing: HashMap<String, Instant>,
 }
 
 impl ConvState {
@@ -359,6 +389,8 @@ impl ConvState {
             stale: false,
             reached_start: false,
             last_access: 0,
+            read_by: HashMap::new(),
+            typing: HashMap::new(),
         }
     }
 
@@ -488,6 +520,37 @@ impl Store {
                 .then_with(|| a.id.cmp(&b.id))
         });
         v
+    }
+
+    /// Names of the people who have read the chat at least up to `ts_ms`.
+    pub fn seen_by(&self, id: &ConversationId, ts_ms: i64) -> Vec<String> {
+        let Some(c) = self.conversations.get(id) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = c
+            .read_by
+            .iter()
+            .filter(|&(_, &at)| at >= ts_ms)
+            .map(|(who, _)| participant_name(c, who))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Names of the people typing now: Messenger repeats the signal about every 3 s, so one
+    /// older than `TYPING_FOR` has ended.
+    pub fn typing(&self, id: &ConversationId, now: Instant) -> Vec<String> {
+        let Some(c) = self.conversations.get(id) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = c
+            .typing
+            .iter()
+            .filter(|&(_, &at)| now.saturating_duration_since(at) < TYPING_FOR)
+            .map(|(who, _)| participant_name(c, who))
+            .collect();
+        names.sort();
+        names
     }
 
     pub fn messages(&self, id: &ConversationId) -> &[Message] {
@@ -830,6 +893,36 @@ impl Store {
                 vec![Change::Messages(conversation)]
             }
             // Nothing to change in the model; the host tells the user.
+            ConnectorEvent::ReadBy {
+                conversation,
+                reader,
+                up_to_ms,
+            } => {
+                let Some(c) = self.conversations.get_mut(&conversation) else {
+                    return vec![];
+                };
+                let at = c.read_by.entry(reader).or_insert(0);
+                if up_to_ms <= *at {
+                    return vec![];
+                }
+                *at = up_to_ms;
+                vec![Change::Messages(conversation)]
+            }
+            ConnectorEvent::Typing {
+                conversation,
+                sender,
+                typing,
+            } => {
+                let Some(c) = self.conversations.get_mut(&conversation) else {
+                    return vec![];
+                };
+                if typing {
+                    c.typing.insert(sender, now);
+                } else {
+                    c.typing.remove(&sender);
+                }
+                vec![]
+            }
             ConnectorEvent::ActionFailed { .. } => vec![],
         }
     }
@@ -1282,6 +1375,45 @@ mod tests {
             s.messages(&ConversationId("a".into()))[0].content,
             MessageContent::Unsupported("unsent".into())
         );
+    }
+
+    #[test]
+    fn read_marks_only_move_forward_and_typing_fades() {
+        let mut c = conv("a", 1);
+        c.participants = vec![Participant {
+            id: "2".into(),
+            display_name: "Lan".into(),
+        }];
+        let (mut s, t) = store_with(vec![c]);
+        let a = ConversationId("a".into());
+        let read = |who: &str, at: i64| ConnectorEvent::ReadBy {
+            conversation: a.clone(),
+            reader: who.into(),
+            up_to_ms: at,
+        };
+        assert!(!s.apply(read("2", 50), t).is_empty());
+        assert!(
+            s.apply(read("2", 40), t).is_empty(),
+            "an older mark is not news"
+        );
+        s.apply(read("3", 30), t);
+        assert_eq!(s.seen_by(&a, 50), ["Lan"]);
+        assert_eq!(s.seen_by(&a, 30), ["Lan", "someone"]);
+        assert!(s.seen_by(&a, 51).is_empty());
+
+        let typing = |on: bool| ConnectorEvent::Typing {
+            conversation: a.clone(),
+            sender: "2".into(),
+            typing: on,
+        };
+        s.apply(typing(true), t);
+        assert_eq!(s.typing(&a, t + Duration::from_secs(3)), ["Lan"]);
+        assert!(
+            s.typing(&a, t + TYPING_FOR).is_empty(),
+            "no repeat: it ended"
+        );
+        s.apply(typing(false), t);
+        assert!(s.typing(&a, t).is_empty());
     }
 
     #[test]

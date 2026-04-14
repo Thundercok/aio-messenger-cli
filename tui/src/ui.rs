@@ -578,12 +578,13 @@ pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
                             msg_area,
                         );
                     } else {
-                        let lines = build_message_lines(
+                        let mut lines = build_message_lines(
                             events,
                             &app.thumbs,
                             &app.member_names,
                             &app.session,
                         );
+                        lines.extend(typing_line(app));
                         let width = msg_area.width.max(1) as usize;
                         let total_rows: u16 = lines
                             .iter()
@@ -993,7 +994,8 @@ fn draw_messages(f: &mut Frame, app: &App, area: Rect) {
         return;
     };
 
-    let lines = build_message_lines(events, &app.thumbs, &app.member_names, &app.session);
+    let mut lines = build_message_lines(events, &app.thumbs, &app.member_names, &app.session);
+    lines.extend(typing_line(app));
 
     let text_area = Rect {
         width: inner.width.saturating_sub(1).max(1),
@@ -1017,6 +1019,17 @@ fn draw_messages(f: &mut Frame, app: &App, area: Rect) {
             .style(Style::default().fg(Color::DarkGray));
         f.render_stateful_widget(sb, inner, &mut sb_state);
     }
+}
+
+fn typing_line(app: &App) -> Option<Line<'static>> {
+    app.typing_text().map(|t| {
+        Line::from(Span::styled(
+            t,
+            Style::default()
+                .fg(Color::DarkGray)
+                .add_modifier(Modifier::ITALIC),
+        ))
+    })
 }
 
 fn draw_help(f: &mut Frame, help: &[String], area: Rect) {

@@ -153,6 +153,19 @@ pub enum WireEvent {
         actor: String,
         emoji: String,
     },
+    /// `reader` has read the chat up to `up_to_ms` (a message time). Not sent for you.
+    ReadBy {
+        conversation: String,
+        reader: String,
+        up_to_ms: i64,
+    },
+    /// `sender` started or stopped typing. Messenger repeats `typing: true` about every
+    /// 3 s while it lasts, so a client should drop it after a few seconds without one.
+    Typing {
+        conversation: String,
+        sender: String,
+        typing: bool,
+    },
     /// A `react`, `edit` or `unsend` was refused here or not confirmed by Messenger.
     ActionFailed {
         conversation: String,
@@ -475,6 +488,16 @@ pub mod sample {
                 message: "mid.1".into(),
                 actor: "100".into(),
                 emoji: String::new(),
+            },
+            WireEvent::ReadBy {
+                conversation: "222".into(),
+                reader: "200".into(),
+                up_to_ms: 1_765_000_000_001,
+            },
+            WireEvent::Typing {
+                conversation: "222".into(),
+                sender: "200".into(),
+                typing: true,
             },
             WireEvent::ActionFailed {
                 conversation: "222".into(),
