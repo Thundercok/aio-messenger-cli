@@ -166,6 +166,10 @@ pub enum WireEvent {
         actor: String,
         emoji: String,
     },
+    Removed {
+        conversation: String,
+        message: String,
+    },
     ReadBy {
         conversation: String,
         reader: String,
@@ -196,6 +200,7 @@ const KNOWN_EVENTS: &[&str] = &[
     "send_confirmed",
     "send_failed",
     "reaction",
+    "removed",
     "read_by",
     "typing",
     "action_failed",
@@ -230,6 +235,10 @@ pub enum WireCommand {
         text: String,
     },
     Unsend {
+        conversation: String,
+        message: String,
+    },
+    DeleteForMe {
         conversation: String,
         message: String,
     },
@@ -450,6 +459,13 @@ pub fn command_to_wire(cmd: Command) -> WireCommand {
             conversation: conversation.0,
             message: message.0,
         },
+        Command::DeleteForMe {
+            conversation,
+            message,
+        } => WireCommand::DeleteForMe {
+            conversation: conversation.0,
+            message: message.0,
+        },
         Command::MarkRead {
             conversation,
             up_to_ms,
@@ -595,6 +611,13 @@ impl Decoder {
                 message: MessageId(message),
                 actor,
                 emoji,
+            },
+            WireEvent::Removed {
+                conversation,
+                message,
+            } => ConnectorEvent::Removed {
+                conversation: ConversationId(conversation),
+                message: MessageId(message),
             },
             WireEvent::ReadBy {
                 conversation,
@@ -786,15 +809,18 @@ mod tests {
             })
         ));
         let n = events.len();
-        let HostEvent::Event(ConnectorEvent::Received(edited)) = &events[n - 6] else {
-            panic!("{:?}", events[n - 6]);
+        let HostEvent::Event(ConnectorEvent::Received(edited)) = &events[n - 7] else {
+            panic!("{:?}", events[n - 7]);
         };
         assert!(edited.edited && edited.reply_to.as_ref().is_some_and(|r| r.0 == "mid.0"));
         assert!(
-            matches!(&events[n - 5], HostEvent::Event(ConnectorEvent::Reaction { emoji, .. }) if emoji == "❤")
+            matches!(&events[n - 6], HostEvent::Event(ConnectorEvent::Reaction { emoji, .. }) if emoji == "❤")
         );
         assert!(
-            matches!(&events[n - 4], HostEvent::Event(ConnectorEvent::Reaction { emoji, .. }) if emoji.is_empty())
+            matches!(&events[n - 5], HostEvent::Event(ConnectorEvent::Reaction { emoji, .. }) if emoji.is_empty())
+        );
+        assert!(
+            matches!(&events[n - 4], HostEvent::Event(ConnectorEvent::Removed { message, .. }) if message.0 == "mid.3")
         );
         assert!(
             matches!(&events[n - 3], HostEvent::Event(ConnectorEvent::ReadBy { reader, up_to_ms: 1_765_000_000_001, .. }) if reader == "200")
@@ -1024,6 +1050,13 @@ mod tests {
                 message: mid()
             }),
             r#"{"v":1,"cmd":"unsend","conversation":"2","message":"mid.9"}"#
+        );
+        assert_eq!(
+            line(Command::DeleteForMe {
+                conversation: conv(),
+                message: mid()
+            }),
+            r#"{"v":1,"cmd":"delete_for_me","conversation":"2","message":"mid.9"}"#
         );
     }
 

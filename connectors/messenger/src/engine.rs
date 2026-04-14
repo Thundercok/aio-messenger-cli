@@ -32,6 +32,9 @@ pub const ACTION_TIMEOUT: Duration = Duration::from_secs(15);
 const REACT_LABEL: &str = "29";
 const EDIT_LABEL: &str = "742";
 const UNSEND_LABEL: &str = "33";
+/// `DeleteMessageMeOnlyTask`: queue "155", payload thread_key + message_id (as listed in
+/// mautrix-meta; not yet tried on a real account).
+const DELETE_FOR_ME_LABEL: &str = "155";
 /// `ThreadMarkReadTask` (mautrix-meta `socket/threads.go`): queue is the thread key.
 const MARK_READ_LABEL: &str = "21";
 /// `MuteThreadTask` (mautrix-meta `socket/threads.go`): queue is the thread key.
@@ -73,6 +76,8 @@ enum ActionKind {
     React(String),
     Edit(String),
     Unsend,
+    /// Gone from your own view only; the others still see it.
+    DeleteForMe,
     /// Notifications off until then: negative for good, 0 back on.
     Mute(i64),
 }
@@ -83,6 +88,7 @@ impl ActionKind {
             ActionKind::React(_) => "react",
             ActionKind::Edit(_) => "edit",
             ActionKind::Unsend => "unsend",
+            ActionKind::DeleteForMe => "delete_for_me",
             ActionKind::Mute(_) => "mute",
         }
     }
@@ -360,6 +366,17 @@ impl Engine {
                 wall_ms,
                 &mut out,
             ),
+            WireCommand::DeleteForMe {
+                conversation,
+                message,
+            } => self.act(
+                conversation,
+                message,
+                ActionKind::DeleteForMe,
+                now,
+                wall_ms,
+                &mut out,
+            ),
             WireCommand::Send {
                 conversation,
                 local,
@@ -551,6 +568,17 @@ impl Engine {
                         out.events.push(WireEvent::Received { message: msg });
                     }
                 }
+                // Gone from this account's view: deleted here or on another device.
+                for (thread, message) in map::deleted_messages(&calls) {
+                    self.confirm(message, |k| *k == ActionKind::DeleteForMe);
+                    self.known.remove(message);
+                    if self.dir.threads.contains_key(thread) {
+                        out.events.push(WireEvent::Removed {
+                            conversation: thread.into(),
+                            message: message.into(),
+                        });
+                    }
+                }
                 for r in map::reactions(&calls) {
                     if let WireEvent::Reaction {
                         message,
@@ -653,6 +681,11 @@ impl Engine {
                 label: UNSEND_LABEL,
                 queue: "unsend_message".into(),
                 payload: serde_json::json!({ "message_id": message }),
+            },
+            ActionKind::DeleteForMe => Task {
+                label: DELETE_FOR_ME_LABEL,
+                queue: DELETE_FOR_ME_LABEL.into(),
+                payload: serde_json::json!({ "thread_key": key, "message_id": message }),
             },
             // Settings of a whole chat go through `mute`, not a message action.
             ActionKind::Mute(_) => return,
@@ -1595,6 +1628,51 @@ mod tests {
         assert!(
             mark(&mut e, "222", TS + 20).tasks.is_empty(),
             "not connected"
+        );
+    }
+
+    #[test]
+    fn deleting_for_me_goes_to_its_own_queue_and_settles_on_the_removal() {
+        let (mut e, now) = engine();
+        let out = act(
+            &mut e,
+            now,
+            WireCommand::DeleteForMe {
+                conversation: "222".into(),
+                message: "mid.9".into(),
+            },
+        );
+        assert!(out.events.is_empty(), "{:?}", out.events);
+        assert_eq!(out.tasks.len(), 1);
+        assert_eq!(out.tasks[0].label, DELETE_FOR_ME_LABEL);
+        assert_eq!(out.tasks[0].queue, "155");
+        assert_eq!(
+            out.tasks[0].payload,
+            serde_json::json!({"thread_key": 222, "message_id": "mid.9"})
+        );
+        let out = e.on_event(sync(vec![deleted("222", "mid.9")]), now, TS);
+        assert_eq!(
+            out.events,
+            [WireEvent::Removed {
+                conversation: "222".into(),
+                message: "mid.9".into()
+            }]
+        );
+        assert!(
+            e.tick(now + ACTION_TIMEOUT, TS).events.is_empty(),
+            "settled by the removal"
+        );
+        let refused = act(
+            &mut e,
+            now,
+            WireCommand::DeleteForMe {
+                conversation: "111".into(),
+                message: "mid.9".into(),
+            },
+        );
+        assert!(refused.tasks.is_empty());
+        assert!(
+            matches!(&refused.events[..], [WireEvent::ActionFailed { action, .. }] if action == "delete_for_me")
         );
     }
 

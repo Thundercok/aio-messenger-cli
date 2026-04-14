@@ -356,6 +356,21 @@ pub fn read_marks<'a>(calls: &[&'a [Value]]) -> Vec<(&'a str, &'a str, i64)> {
         .collect()
 }
 
+/// `deleteMessage`: (thread, message) at arguments 0 and 1, as in mautrix-meta's
+/// `LSDeleteMessage`. Not yet seen on a real account.
+pub fn deleted_messages<'a>(calls: &[&'a [Value]]) -> Vec<(&'a str, &'a str)> {
+    calls
+        .iter()
+        .filter_map(|op| {
+            if ops::name(op)? != "deleteMessage" {
+                return None;
+            }
+            let message = op.get(3)?.as_str().filter(|m| m.starts_with("mid."))?;
+            Some((boxed(op.get(2)?)?, message))
+        })
+        .collect()
+}
+
 /// `updateTypingIndicator`: (thread, sender, typing), at arguments 0, 1 and 2 as in
 /// mautrix-meta's `LSUpdateTypingIndicator`. Not yet seen on a real account.
 pub fn typing<'a>(calls: &[&'a [Value]]) -> Vec<(&'a str, &'a str, bool)> {
@@ -737,6 +752,13 @@ pub mod fixtures {
         v[2] = b(&at.to_string());
         v[3] = b(thread);
         v[4] = b(reader);
+        Value::Array(v)
+    }
+
+    pub fn deleted(thread: &str, message: &str) -> Value {
+        let mut v = row("deleteMessage", 4);
+        v[2] = b(thread);
+        v[3] = json!(message);
         Value::Array(v)
     }
 
