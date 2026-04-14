@@ -2,41 +2,72 @@
 
 A keyboard-driven terminal client for messaging. The current focus is **Facebook Messenger**, with a direct mode that does not depend on Matrix.
 
-## Direct Messenger mode
+## Install
 
-Direct mode connects the TUI to a separate Messenger connector over a local JSON-lines protocol. It does not use Matrix, Synapse, mautrix, or a Matrix access token.
+You need:
+
+- **Rust through [rustup](https://rustup.rs)**. The connector pins Rust 1.100
+  (`connectors/messenger/rust-toolchain.toml`) and rustup fetches it by itself; a plain `rustc`
+  older than 1.100 is refused with a message.
+- **git** (Cargo fetches one dependency by git revision).
+- **Google Chrome or Chromium** for signing in. Another Chromium-based browser works through
+  `AIO_CHROME=/path/to/browser`.
+- **zsh** to run the `./aio-messenger` launcher (macOS has it; on Linux install `zsh`).
 
 ```sh
-./aio-messenger --direct login   # sign in through the Chrome window
+git clone https://github.com/Thundercok/aio-messenger-cli
+cd aio-messenger-cli
+./aio-messenger --direct login   # first run builds both programs: several minutes
+```
+
+## First run
+
+```sh
+./aio-messenger --direct login   # opens Chrome: sign in to messenger.com, pass any checks
 ./aio-messenger --direct         # start the TUI
 ./aio-messenger --direct doctor  # toolchain, session, sign-in check, log summary
 ./aio-messenger --direct logout  # delete the saved session
 ```
 
-`AIO_MODE=direct` makes direct mode the default. Without Matrix set up and with a saved
-Messenger session, `./aio-messenger` picks direct mode by itself (`--matrix` forces Matrix).
-The connector needs Rust 1.100 or newer (rustup reads `connectors/messenger/rust-toolchain.toml`).
+Sign-in is manual: you sign in on messenger.com in the window that opens, and the connector
+saves the session only after Messenger accepts it. It never asks for your password or pasted
+cookies. When Messenger later signs the session out, run `./aio-messenger --direct login --replace`.
 
-Commands in direct mode: `/older` (or scroll up at the top) for earlier messages, `/more`
-for older chats, `/retry` to send the last failed message again, `/reconnect` after the
-connector stopped, `/o` and `/s` to open or save the newest attachment (`/o 2` for the one before)
-(`~/Downloads/messenger`), `/status` for timings. `AIO_BELL=0` turns off the terminal bell
-for new messages; `AIO_NOTIFY=1` also shows a desktop notification naming the chat (not the
-message) in terminals that take OSC 9, such as iTerm2, kitty, WezTerm and Ghostty. The chat on screen is marked read on Messenger while the terminal has focus, as the app does
-(`AIO_READ_RECEIPTS=0` turns that off; not yet tried on a real account). Chats you muted in Messenger show 🔕 and do not ring (read from Messenger's
-thread list; not yet tried on a real account).
+Direct mode talks to a separate Messenger connector over a local JSON-lines protocol; it does
+not use Matrix, Synapse, mautrix or a Matrix access token. With no Matrix setup and a saved
+session, plain `./aio-messenger` picks direct mode by itself; `AIO_MODE=direct` makes it the
+default everywhere.
+
+## Commands
+
+Type a message and press Enter to send it. Commands start with `/`; `/help` lists them.
 
 - `/reply TEXT` answers the newest message from someone else.
 - `/react 👍` reacts to that message; `/react 👍 3` to the third newest; `/unreact [N]` removes yours.
 - `/edit TEXT` changes your newest sent message; `/unsend` (typed twice within 10 s) removes it for everyone.
+- `/o` and `/s` open or save the newest attachment (`/o 2` for the one before) to `~/Downloads/messenger`.
 - `/link [N]` opens the newest (or N-th newest) link in the chat; `/copy [N]` copies a message's text through the terminal (OSC 52).
-- `/mute` silences the chat until you `/unmute` it; `/mute 15m`, `/mute 8h` or `/mute 1d` for a while. It changes the setting on Messenger too (not yet tried on a real account).
 - `/find TEXT` looks through the loaded messages of the chat, ignoring case and Vietnamese marks, and shows how far back each match is, for `/copy N` or `/react 👍 N`.
+- `/mute` silences the chat until you `/unmute` it; `/mute 15m`, `/mute 8h` or `/mute 1d` for a while. It changes the setting on Messenger too (not yet tried on a real account).
+- `/older` (or scroll up at the top) loads earlier messages; `/more` loads older chats.
+- `/retry` sends the last failed message again; `/reconnect` restarts a stopped connector; `/status` shows timings.
 - A pasted block keeps its line breaks; Alt+Enter adds one.
 
-The login flow is manual: sign in on messenger.com, complete any security checks, and let the connector verify the session before saving it. It does not ask for your password or pasted cookies.
+## Settings
 
-### Current support
+| Variable | Effect |
+|---|---|
+| `AIO_MODE=direct` | Direct mode without `--direct` |
+| `AIO_BELL=0` | No terminal bell for new messages |
+| `AIO_NOTIFY=1` | Desktop notification naming the chat (not the message) in terminals that take OSC 9: iTerm2, kitty, WezTerm, Ghostty |
+| `AIO_READ_RECEIPTS=0` | Do not mark the chat on screen as read on Messenger |
+| `AIO_CHROME=/path` | Browser used for sign-in |
+| `AIO_MESSENGER_SESSION=/path` | Where the session is saved (default `~/.config/aio/messenger/session.json`) |
+
+The chat on screen is marked read on Messenger while the terminal has focus, as the app does.
+Chats you muted in Messenger show 🔕 and do not ring.
+
+## What works
 
 - Group conversations: list, paged history, live messages, and text sending.
 - Unnamed groups: displayed using member names, or a member count when names are unavailable.
@@ -61,11 +92,16 @@ reactions, attachments and reconnects have only been tested against recorded or 
 `scripts/check.sh` runs every test suite and lint (the Zalo bridge with `-tags goolm`, so
 libolm is not needed).
 
-The launcher rebuilds the Rust TUI and connector when Cargo is available. The older Matrix-based path remains available and is still the default:
+The launcher rebuilds the Rust TUI and connector when Cargo is available.
+
+## Matrix mode (older setup)
+
+The Matrix-based path (Synapse plus mautrix bridges, set up under `bridge/`) still works and
+is used when its pieces are present or with `--matrix`:
 
 ```sh
-./aio-messenger          # legacy Matrix-based setup
-./aio-messenger --stop   # stop its background services
+./aio-messenger --matrix  # legacy Matrix-based setup
+./aio-messenger --stop    # stop its background services
 ```
 
 ## Notes
