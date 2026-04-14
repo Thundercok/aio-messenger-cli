@@ -152,16 +152,16 @@ impl Directory {
                 }
             }
         }
-        // An unnamed group's name comes from its members and a direct chat's from its
-        // peer, so a new member or a name arriving after the thread changes what the host
-        // shows.
+        // A group lists its members (and an unnamed one is named after them), and a direct
+        // chat without a title is named after its peer, so a new member or a name arriving
+        // after the thread changes what the host shows.
         let mut later: Vec<String> = self
             .threads
             .values()
-            .filter(|t| t.title.is_none())
             .filter(|t| {
                 if !t.is_group(self) {
-                    return self.peers.get(&t.key).is_some_and(|p| renamed.contains(p));
+                    return t.title.is_none()
+                        && self.peers.get(&t.key).is_some_and(|p| renamed.contains(p));
                 }
                 joined.contains(&t.key)
                     || self
@@ -212,7 +212,8 @@ impl Directory {
                 id: peer.clone(),
                 name: self.names.get(peer).cloned(),
             });
-        } else if is_group && t.title.is_none() {
+        } else if is_group {
+            // Named groups list their members too: the host tags people by name.
             participants = self.others(key);
         }
         let title = t.title.clone().or_else(|| {
@@ -963,7 +964,7 @@ mod tests {
             member("555", "100"),
             member("555", "700"),
             member("555", "800"),
-            // A titled group keeps its title and lists no members.
+            // A titled group keeps its title and still lists its members.
             thread("666", Some("Team"), TS),
             member("666", "100"),
             member("666", "200"),
@@ -981,7 +982,8 @@ mod tests {
         );
         let t = dir.conversation("666").unwrap();
         assert_eq!(t.title.as_deref(), Some("Team"));
-        assert!(t.participants.is_empty());
+        let ids: Vec<&str> = t.participants.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["300", "200"]);
 
         // A name or a member arriving later renames the group; nothing else changes.
         let later = steps(vec![contact("700", "Hoa"), member("444", "900")]);

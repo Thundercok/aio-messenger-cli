@@ -19,7 +19,7 @@ encoder generated.
 |---|---|---|
 | `load_conversations` | | `conversations` |
 | `load_history` | `conversation`, `before_ms` (optional, exclusive), `limit` | `history` |
-| `send` | `conversation`, `local` (AIO's id for the pending message), `content`, `reply_to` (optional: the message answered) | `send_confirmed` or `send_failed`, same `local` |
+| `send` | `conversation`, `local` (AIO's id for the pending message), `content`, `reply_to` (optional: the message answered), `mentions` (optional: `[{"id","name"}]`, people tagged; each one's `@` and `name` is in the text, in that order) | `send_confirmed` or `send_failed`, same `local` |
 | `load_more_conversations` | | `conversation_updated` for each older conversation found |
 | `react` | `conversation`, `message`, `emoji` (empty removes this account's reaction) | `reaction` from this account, or `action_failed` |
 | `edit` | `conversation`, `message` (one of this account's), `text` | `received` with `edited`, or `action_failed` |

@@ -722,6 +722,9 @@ pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
                     app.jump_unread();
                     continue;
                 }
+                if key.code == KeyCode::Tab && app.complete_mention() {
+                    continue;
+                }
                 if (key.code == KeyCode::Char('o') && ctrl)
                     || (app.input.is_empty() && matches!(key.code, KeyCode::Up | KeyCode::Down))
                 {
@@ -1263,6 +1266,9 @@ pub fn run_fullscreen(app: &mut App) -> io::Result<UiExit> {
                     },
                     Focus::Input => {
                         if handle_readline_key(app, &key) {
+                            continue;
+                        }
+                        if key.code == KeyCode::Tab && app.complete_mention() {
                             continue;
                         }
                         match key.code {
