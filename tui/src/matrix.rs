@@ -868,45 +868,82 @@ pub fn spawn_fetch_thumb(session: Arc<SessionContext>, mxc: String, tx: Sender<U
         let Ok(bytes) = bytes else {
             return;
         };
-
-        // Pure in-memory path when bytes are already BMP; zero temp files in work-client mode.
-        if let Some(lines) = render_bmp_halfblocks(&bytes) {
-            let _ = tx.send(UiEvent::ThumbReady { mxc, lines });
-            return;
-        }
-        if !session.allow_temp_thumb_convert() {
-            return;
-        }
-
         let tag: String = mid
             .chars()
             .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
             .take(32)
             .collect();
-        let tmp = env::temp_dir();
-        let in_path = tmp.join(format!("mthumb_{tag}.img"));
-        let out_path = tmp.join(format!("mthumb_{tag}.bmp"));
-        if fs::write(&in_path, bytes).is_err() {
-            return;
-        }
-        let ok = Command::new("sips")
-            .args(["-s", "format", "bmp", "-Z", "32"])
-            .arg(&in_path)
-            .arg("--out")
-            .arg(&out_path)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        let bmp = if ok { fs::read(&out_path).ok() } else { None };
-        let _ = fs::remove_file(&in_path);
-        let _ = fs::remove_file(&out_path);
-
-        if let Some(lines) = bmp.and_then(|b| render_bmp_halfblocks(&b)) {
+        if let Some(lines) = thumb_lines(&session, &tag, bytes) {
             let _ = tx.send(UiEvent::ThumbReady { mxc, lines });
         }
     });
+}
+
+/// Largest image fetched only to draw its thumbnail.
+const THUMB_MAX_BYTES: u64 = 8 * 1024 * 1024;
+
+/// A direct-mode image's thumbnail, from its https link; drawn like a Matrix one.
+pub fn spawn_fetch_url_thumb(session: Arc<SessionContext>, url: String, tx: Sender<UiEvent>) {
+    thread::spawn(move || {
+        use std::hash::{Hash, Hasher};
+        use std::io::Read;
+        if session.is_shutdown() || !crate::direct::allowed_media_url(&url) {
+            return;
+        }
+        let Ok(resp) = ureq::get(&url)
+            .timeout(std::time::Duration::from_secs(30))
+            .call()
+        else {
+            return;
+        };
+        let mut bytes = Vec::new();
+        if resp
+            .into_reader()
+            .take(THUMB_MAX_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .is_err()
+            || bytes.len() as u64 > THUMB_MAX_BYTES
+        {
+            return;
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        url.hash(&mut h);
+        let tag = format!("d{:016x}", h.finish());
+        if let Some(lines) = thumb_lines(&session, &tag, bytes) {
+            let _ = tx.send(UiEvent::ThumbReady { mxc: url, lines });
+        }
+    });
+}
+
+/// Half-block lines for an image: BMP is drawn in memory; anything else goes through
+/// macOS `sips` via two temp files, never in work-client mode.
+fn thumb_lines(session: &SessionContext, tag: &str, bytes: Vec<u8>) -> Option<Vec<Line<'static>>> {
+    if let Some(lines) = render_bmp_halfblocks(&bytes) {
+        return Some(lines);
+    }
+    if !session.allow_temp_thumb_convert() {
+        return None;
+    }
+    let tmp = env::temp_dir();
+    let in_path = tmp.join(format!("mthumb_{tag}.img"));
+    let out_path = tmp.join(format!("mthumb_{tag}.bmp"));
+    if fs::write(&in_path, bytes).is_err() {
+        return None;
+    }
+    let ok = Command::new("sips")
+        .args(["-s", "format", "bmp", "-Z", "32"])
+        .arg(&in_path)
+        .arg("--out")
+        .arg(&out_path)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    let bmp = if ok { fs::read(&out_path).ok() } else { None };
+    let _ = fs::remove_file(&in_path);
+    let _ = fs::remove_file(&out_path);
+    bmp.and_then(|b| render_bmp_halfblocks(&b))
 }
 
 #[cfg(test)]

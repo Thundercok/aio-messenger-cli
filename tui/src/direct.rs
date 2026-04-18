@@ -2,7 +2,7 @@
 //! iamb token involved. The TUI reads `AppEvent`s from here and projects the core's state
 //! into its view; it never waits on the network.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
 use std::io;
 use std::os::unix::fs::OpenOptionsExt;
@@ -120,6 +120,37 @@ pub fn log_path() -> Option<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
     Some(base.join("aio/messenger-connector.log"))
+}
+
+/// `$AIO_PINS`, else `$XDG_CONFIG_HOME/aio/pins.json`, else `~/.config/aio/pins.json`:
+/// the ids of pinned chats, nothing else.
+pub fn pins_path() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("AIO_PINS") {
+        return Some(p.into());
+    }
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(base.join("aio/pins.json"))
+}
+
+/// Pinned chat ids; a missing or unreadable file is no pins.
+pub fn load_pins(path: &std::path::Path) -> HashSet<String> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+        .map(|v| v.into_iter().collect())
+        .unwrap_or_default()
+}
+
+pub fn save_pins(path: &std::path::Path, pins: &HashSet<String>) -> io::Result<()> {
+    let mut ids: Vec<&String> = pins.iter().collect();
+    ids.sort();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let json = serde_json::to_string(&ids).map_err(io::Error::other)?;
+    std::fs::write(path, json)
 }
 
 /// Keeps one previous log (`<name>.1`) once the log passes `max` bytes.

@@ -32,7 +32,7 @@ pub const DIRECT_HELP: [&str; 11] = [
     "/o [N] open · /s [N] save an attachment · /link [N] open a link · /copy [N] copy text",
     "N counts back from the newest message: 1 is the newest, 2 the one before",
     "/find TEXT search the loaded messages · /older earlier messages · /more older chats",
-    "/mute [15m|1h|8h|1d|forever] · /unmute",
+    "/mute [15m|1h|8h|1d|forever] · /unmute · /pin keeps a chat at the top · /unpin",
     "/retry resend a failed message · /reconnect · /status timings",
     "Keys: ←→ chat · ^O pick a chat · ^T filter · ^F dock or full screen · ^D quit",
     "/lines N or /tall changes the dock height",
@@ -73,6 +73,9 @@ pub struct App {
     pub member_names: HashMap<String, String>,
     pub thumbs: HashMap<String, Vec<Line<'static>>>,
     pub thumb_pending: HashSet<String>,
+    /// Chats kept at the top of the list (direct mode), and where they are saved.
+    pub pinned: HashSet<String>,
+    pub pins_path: Option<std::path::PathBuf>,
     pub unread: HashMap<String, usize>,
     pub frecency: HashMap<String, FrecencyEntry>,
     pub show_sidebar: bool,
@@ -162,6 +165,8 @@ impl App {
             member_names: HashMap::new(),
             thumbs: HashMap::new(),
             thumb_pending: HashSet::new(),
+            pinned: HashSet::new(),
+            pins_path: None,
             unread: HashMap::new(),
             frecency,
             show_sidebar: !zen,
@@ -208,6 +213,12 @@ impl App {
             zalo: BridgeStatus::Unconfigured,
         };
         app.direct = Some(direct);
+        if app.session.allow_disk_persistence() {
+            app.pins_path = direct::pins_path();
+            if let Some(p) = &app.pins_path {
+                app.pinned = direct::load_pins(p);
+            }
+        }
         app.status = "Connecting to Messenger…".into();
         app
     }
@@ -599,12 +610,16 @@ impl App {
         let now = now_ms();
         let frecency = &self.frecency;
         let unread = &self.unread;
+        let pinned = &self.pinned;
         self.rooms.sort_by(|a, b| {
+            let pa = pinned.contains(&a.id);
+            let pb = pinned.contains(&b.id);
             let ua = unread.get(&a.id).copied().unwrap_or(0) > 0;
             let ub = unread.get(&b.id).copied().unwrap_or(0) > 0;
             let sa = frecency_score(a, frecency.get(&a.id), now);
             let sb = frecency_score(b, frecency.get(&b.id), now);
-            ub.cmp(&ua)
+            pb.cmp(&pa)
+                .then_with(|| ub.cmp(&ua))
                 .then_with(|| sb.total_cmp(&sa))
                 .then_with(|| b.last_ts.cmp(&a.last_ts))
                 .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
@@ -708,20 +723,8 @@ impl App {
                             r.last_ts = latest;
                         }
                     }
-                    for ev in &events {
-                        if ev.msgtype == "m.image" {
-                            if let Some(mxc) = &ev.url {
-                                if !self.thumbs.contains_key(mxc)
-                                    && self.thumb_pending.insert(mxc.clone())
-                                {
-                                    spawn_fetch_thumb(
-                                        Arc::clone(&self.session),
-                                        mxc.clone(),
-                                        self.tx.clone(),
-                                    );
-                                }
-                            }
-                        }
+                    for mxc in new_thumbs(&events, &self.thumbs, &mut self.thumb_pending) {
+                        spawn_fetch_thumb(Arc::clone(&self.session), mxc, self.tx.clone());
                     }
                     self.seed_frecency_from_history(&room_id, &events);
                     self.messages.insert(room_id.clone(), events);
@@ -781,7 +784,7 @@ impl App {
                         self.status = format!("{cmd} N picks the N-th newest attachment: 1, 2, 3…");
                         return true;
                     }
-                    None if open => self.latest_media(true).or_else(|| self.latest_media(false)),
+                    // The newest attachment of any kind, as the chat numbers them.
                     None => self.latest_media(false),
                 };
                 match ev.and_then(|e| e.url.clone().map(|u| (u, e.body.clone()))) {
@@ -928,6 +931,32 @@ impl App {
                     return true;
                 };
                 self.message_action(cmd, rid, msg)
+            }
+            "/pin" | "/unpin" => {
+                let Some(rid) = self.current_room.clone() else {
+                    return true;
+                };
+                let pin = cmd == "/pin";
+                let changed = if pin {
+                    self.pinned.insert(rid.clone())
+                } else {
+                    self.pinned.remove(&rid)
+                };
+                self.project_rooms();
+                let kept = match &self.pins_path {
+                    _ if !changed => String::new(),
+                    Some(p) => match direct::save_pins(p, &self.pinned) {
+                        Ok(()) => String::new(),
+                        Err(e) => format!(" (not saved: {e}; kept until AIO closes)"),
+                    },
+                    None => " (kept until AIO closes)".into(),
+                };
+                match (pin, changed) {
+                    (true, true) => format!("Pinned: this chat stays at the top{kept}"),
+                    (true, false) => "Already pinned (/unpin to undo)".into(),
+                    (false, true) => format!("Unpinned{kept}"),
+                    (false, false) => "This chat is not pinned".into(),
+                }
             }
             "/mute" | "/unmute" => {
                 let Some(rid) = self.current_room.clone() else {
@@ -1268,7 +1297,12 @@ impl App {
                 Room {
                     id: c.id.0.clone(),
                     name: format!(
-                        "{}{}{}",
+                        "{}{}{}{}",
+                        if self.pinned.contains(&c.id.0) {
+                            "📌 "
+                        } else {
+                            ""
+                        },
                         c.title,
                         if c.end_to_end_encrypted { " 🔒" } else { "" },
                         if c.muted_at(now) { " 🔕" } else { "" }
@@ -1329,13 +1363,15 @@ impl App {
                 r.last_ts = r.last_ts.max(latest);
             }
         }
+        for url in new_thumbs(&events, &self.thumbs, &mut self.thumb_pending) {
+            crate::matrix::spawn_fetch_url_thumb(Arc::clone(&self.session), url, self.tx.clone());
+        }
         // The scroll position is left alone: someone reading older messages is not pulled
         // back to the bottom by a new one or by an older page arriving. Switching chats
         // resets it (select_index).
         self.messages.insert(id.0.clone(), events);
     }
 
-    /// "Lan is typing…" for the chat on screen, while someone is.
     /// Tab after `@` and the start of a member's name, in a direct-mode group: one fitting
     /// member completes to `@` and their whole name; several are listed on the status line.
     /// False when there is no `@` word at the cursor, so Tab keeps its other meaning.
@@ -1385,6 +1421,7 @@ impl App {
         true
     }
 
+    /// "Lan is typing…" for the chat on screen, while someone is.
     pub fn typing_text(&self) -> Option<String> {
         let d = self.direct.as_ref()?;
         let id = ConversationId(self.current_room.clone()?);
@@ -1630,6 +1667,21 @@ fn direct_error_text(e: &AppError) -> String {
         },
         AppError::Core(why) => format!("Error: {why}"),
     }
+}
+
+/// Image links among `events` with no thumbnail yet and none being fetched; each one
+/// returned is marked as being fetched, so it is asked for once.
+fn new_thumbs(
+    events: &[MsgEvent],
+    have: &HashMap<String, Vec<Line<'static>>>,
+    pending: &mut HashSet<String>,
+) -> Vec<String> {
+    events
+        .iter()
+        .filter(|e| e.msgtype == "m.image")
+        .filter_map(|e| e.url.clone())
+        .filter(|u| !have.contains_key(u) && pending.insert(u.clone()))
+        .collect()
 }
 
 /// Display names of members whose name, or a word of it, starts with `typed` (any case),
@@ -1991,6 +2043,11 @@ done
             DEFAULT_INLINE_LINES,
             Direct::with(Some(host), rx),
         );
+        // Pins go to a file of this test's own, not the real one.
+        let pins = std::env::temp_dir().join(format!("aio-pins-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&pins);
+        app.pinned.clear();
+        app.pins_path = Some(pins.clone());
         let wait = |app: &mut App, what: &str, done: &dyn Fn(&App) -> bool| {
             let deadline = Instant::now() + Duration::from_secs(5);
             while !done(app) {
@@ -2042,6 +2099,20 @@ done
         assert!(app.status.starts_with("Not sent:"), "{}", app.status);
         assert!(app.messages.get("111").is_none_or(|m| m.is_empty()));
 
+        // A pinned chat goes to the top, marked, and is saved by id alone.
+        app.execute_input("/pin".into(), false);
+        assert!(app.status.starts_with("Pinned"), "{}", app.status);
+        assert_eq!(app.rooms[0].name, "📌 Lan 🔒 🔕");
+        assert_eq!(std::fs::read_to_string(&pins).unwrap(), r#"["111"]"#);
+        assert_eq!(direct::load_pins(&pins), HashSet::from(["111".to_string()]));
+        app.execute_input("/pin".into(), false);
+        assert!(app.status.starts_with("Already pinned"), "{}", app.status);
+        app.execute_input("/unpin".into(), false);
+        assert_eq!(app.status, "Unpinned");
+        assert_eq!(app.rooms[0].name, "Team");
+        assert_eq!(std::fs::read_to_string(&pins).unwrap(), "[]");
+        let _ = std::fs::remove_file(&pins);
+
         // Matrix-only commands are refused, and what follows /login is never echoed.
         app.execute_input("/login c_user=1; xs=secret".into(), false);
         assert!(!app.status.contains("secret"));
@@ -2062,6 +2133,29 @@ done
         assert!(app.rx.try_recv().is_err());
         assert!(app.frecency.contains_key("222"));
         drop(app);
+    }
+
+    #[test]
+    fn each_image_link_is_asked_for_once() {
+        let ev = |t: &str, url: Option<&str>| MsgEvent {
+            sender: "200".into(),
+            ts_ms: 1,
+            msgtype: t.into(),
+            body: "x".into(),
+            url: url.map(Into::into),
+        };
+        let events = vec![
+            ev("m.image", Some("https://a/1")),
+            ev("m.file", Some("https://a/2")),
+            ev("m.image", None),
+            ev("m.image", Some("https://a/3")),
+            ev("m.image", Some("https://a/1")),
+        ];
+        let mut have = HashMap::new();
+        have.insert("https://a/3".to_string(), Vec::new());
+        let mut pending = HashSet::new();
+        assert_eq!(new_thumbs(&events, &have, &mut pending), ["https://a/1"]);
+        assert!(new_thumbs(&events, &have, &mut pending).is_empty());
     }
 
     #[test]

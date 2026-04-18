@@ -47,10 +47,11 @@ Type a message and press Enter to send it. Commands start with `/`; `/help` list
 - `/edit TEXT` changes your newest sent message; `/unsend` (typed twice within 10 s) removes it for everyone.
 - In a group, `@name` tags a member (a whole name, or one word that only one member's name has, like `@lan`); Tab after `@` and a few letters completes the name. Not yet tried on a real account.
 - `/delete [N]` (typed twice within 10 s) removes the newest (or N-th newest) message from your view only; the others keep it. Not yet tried on a real account.
-- `/o` and `/s` open or save the newest attachment (`/o 2` for the one before) to `~/Downloads/messenger`.
+- `/o` and `/s` open or save the newest attachment of any kind (`/o 2` for the one before) to `~/Downloads/messenger`; each attachment shows its number. `/o` plays a voice message in your default player. On macOS, pictures also show a small preview (made with `sips`).
 - `/link [N]` opens the newest (or N-th newest) link in the chat; `/copy [N]` copies a message's text through the terminal (OSC 52).
 - `/find TEXT` looks through the loaded messages of the chat, ignoring case and Vietnamese marks, and shows how far back each match is, for `/copy N` or `/react 👍 N`.
 - `/mute` silences the chat until you `/unmute` it; `/mute 15m`, `/mute 8h` or `/mute 1d` for a while. It changes the setting on Messenger too (not yet tried on a real account).
+- `/pin` keeps the chat at the top of the list (📌), `/unpin` undoes it; pins are saved by chat id only.
 - `/older` (or scroll up at the top) loads earlier messages; `/more` loads older chats.
 - `/retry` sends the last failed message again; `/reconnect` restarts a stopped connector; `/status` shows timings.
 - A pasted block keeps its line breaks; Alt+Enter adds one.
@@ -64,6 +65,7 @@ Type a message and press Enter to send it. Commands start with `/`; `/help` list
 | `AIO_NOTIFY=1` | Desktop notification naming the chat (not the message) in terminals that take OSC 9: iTerm2, kitty, WezTerm, Ghostty |
 | `AIO_READ_RECEIPTS=0` | Do not mark the chat on screen as read on Messenger |
 | `AIO_CHROME=/path` | Browser used for sign-in |
+| `AIO_PINS=/path` | Where pinned chats are saved (default `~/.config/aio/pins.json`) |
 | `AIO_MESSENGER_SESSION=/path` | Where the session is saved (default `~/.config/aio/messenger/session.json`) |
 
 The chat on screen is marked read on Messenger while the terminal has focus, as the app does.

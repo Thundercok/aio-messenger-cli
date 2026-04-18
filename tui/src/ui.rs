@@ -123,6 +123,19 @@ fn handle_readline_key(app: &mut App, key: &KeyEvent) -> bool {
     }
 }
 
+fn is_media(msgtype: &str) -> bool {
+    matches!(msgtype, "m.image" | "m.file" | "m.video" | "m.audio")
+}
+
+/// How to open or save the n-th newest attachment; the newest needs no number.
+fn media_hint(n: usize) -> String {
+    if n <= 1 {
+        "(/o open or play · /s save)".into()
+    } else {
+        format!("(/o {n} open or play · /s {n} save)")
+    }
+}
+
 fn build_message_lines(
     events: &[MsgEvent],
     thumbs: &HashMap<String, Vec<Line<'static>>>,
@@ -133,8 +146,17 @@ fn build_message_lines(
     let mut last_day = String::new();
     let mut last_sender = String::new();
     let mut last_ts_ms: i64 = 0;
+    // Direct mode numbers attachments as `/o N` and `/s N` count them: 1 is the newest.
+    let direct = session.homeserver.starts_with("direct:");
+    let mut media_left = events.iter().filter(|e| is_media(&e.msgtype)).count();
 
     for ev in events {
+        let media_n = if is_media(&ev.msgtype) {
+            media_left -= 1;
+            media_left + 1
+        } else {
+            0
+        };
         let dt = Local
             .timestamp_millis_opt(ev.ts_ms)
             .single()
@@ -182,10 +204,12 @@ fn build_message_lines(
                 if let Some(thumb) = ev.url.as_ref().and_then(|u| thumbs.get(u)) {
                     lines.extend(thumb.iter().cloned());
                 }
-                let hint = if session.allow_media_download() {
-                    "(/o open · /s save)"
+                let hint = if !session.allow_media_download() {
+                    "(zero-disk: view/save disabled)".to_string()
+                } else if direct {
+                    media_hint(media_n)
                 } else {
-                    "(zero-disk: view/save disabled)"
+                    "(/o open · /s save)".to_string()
                 };
                 lines.push(Line::from(vec![
                     Span::raw("  "),
@@ -198,15 +222,22 @@ fn build_message_lines(
                 ]));
             }
             "m.file" | "m.video" | "m.audio" => {
-                let hint = if session.allow_media_download() {
-                    "(/s save)"
+                let hint = if !session.allow_media_download() {
+                    "(zero-disk: save disabled)".to_string()
+                } else if direct {
+                    media_hint(media_n)
                 } else {
-                    "(zero-disk: save disabled)"
+                    "(/s save)".to_string()
+                };
+                let icon = match ev.msgtype.as_str() {
+                    "m.audio" if direct => "🔊",
+                    "m.video" if direct => "🎬",
+                    _ => "📎",
                 };
                 lines.push(Line::from(vec![
                     Span::raw("  "),
                     Span::styled(
-                        format!("📎 {}  {hint}", ev.body),
+                        format!("{icon} {}  {hint}", ev.body),
                         Style::default()
                             .fg(Color::Yellow)
                             .add_modifier(Modifier::ITALIC),
@@ -1413,5 +1444,44 @@ mod tests {
         assert!(rendered.contains("zero-disk: view/save disabled"));
         assert!(rendered.contains("zero-disk: save disabled"));
         assert!(!rendered.contains("/o open"));
+    }
+
+    #[test]
+    fn direct_mode_numbers_attachments_the_way_open_and_save_count_them() {
+        let session = SessionContext::new(
+            "direct:".into(),
+            "100".into(),
+            SecretString::new(String::new()),
+            false,
+            false,
+        );
+        let ev = |ts: i64, msgtype: &str, body: &str| MsgEvent {
+            sender: "200".into(),
+            ts_ms: 1_700_000_000_000 + ts,
+            msgtype: msgtype.into(),
+            body: body.into(),
+            url: Some("https://scontent.xx.fbcdn.net/x".into()),
+        };
+        let evs = vec![
+            ev(0, "m.audio", "voice message"),
+            ev(1, "m.text", "nghe đi"),
+            ev(2, "m.image", "photo.jpg"),
+            ev(3, "m.video", "clip.mp4"),
+        ];
+        let rendered: Vec<String> =
+            build_message_lines(&evs, &HashMap::new(), &HashMap::new(), &session)
+                .into_iter()
+                .map(|l| l.to_string())
+                .collect();
+        let line = |what: &str| {
+            rendered
+                .iter()
+                .find(|l| l.contains(what))
+                .cloned()
+                .unwrap_or_default()
+        };
+        assert!(line("voice message").contains("🔊 voice message  (/o 3 open or play · /s 3 save)"));
+        assert!(line("photo.jpg").contains("(/o 2 open or play · /s 2 save)"));
+        assert!(line("clip.mp4").contains("🎬 clip.mp4  (/o open or play · /s save)"));
     }
 }
