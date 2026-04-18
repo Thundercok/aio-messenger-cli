@@ -108,7 +108,13 @@ pub struct Direct {
     /// Newest time each chat was marked read on the server up to.
     read_marks: HashMap<ConversationId, i64>,
     read_receipts: bool,
+    /// What the running connector said it understands; empty: it did not say.
+    connector_commands: Vec<String>,
 }
+
+const OLD_CONNECTOR: &str = "the Messenger connector is older than this AIO and cannot do that: \
+     quit and start aio-messenger again, which rebuilds it (or run cargo build --release in \
+     connectors/messenger)";
 
 /// `$AIO_CONNECTOR_LOG`, else `$XDG_STATE_HOME/aio/messenger-connector.log`, else
 /// `~/.local/state/aio/messenger-connector.log`.
@@ -207,6 +213,7 @@ impl Direct {
             was_down: false,
             read_marks: HashMap::new(),
             read_receipts: std::env::var("AIO_READ_RECEIPTS").map_or(true, |v| v != "0"),
+            connector_commands: Vec::new(),
         }
     }
 
@@ -236,11 +243,16 @@ impl Direct {
         if self.read_marks.get(id).is_some_and(|&t| t >= newest) {
             return;
         }
-        self.read_marks.insert(id.clone(), newest);
-        let _ = self.send(Command::MarkRead {
+        let cmd = Command::MarkRead {
             conversation: id.clone(),
             up_to_ms: newest,
-        });
+        };
+        // An older connector would only log a line it cannot read.
+        if !self.connector_knows(&cmd) {
+            return;
+        }
+        self.read_marks.insert(id.clone(), newest);
+        let _ = self.send(cmd);
     }
 
     /// Wait before restart number `n` (0-based): 1 s, 4 s, 16 s.
@@ -334,7 +346,9 @@ impl Direct {
                 account,
                 platform,
                 display_name,
+                commands,
             } => {
+                self.connector_commands = commands;
                 // The connector lists conversations by itself once connected; asking now
                 // would only be answered from an empty cache.
                 let _ = self.store.add_account(
@@ -635,10 +649,19 @@ impl Direct {
         if self.host.is_none() {
             return Err("the connector is not running".into());
         }
+        if !self.connector_knows(&cmd) {
+            return Err(OLD_CONNECTOR.into());
+        }
         match self.send(cmd) {
             None => Ok(()),
             Some(_) => Err("the connector is not running".into()),
         }
+    }
+
+    /// False only when the connector listed its commands and this one is not among them.
+    fn connector_knows(&self, cmd: &Command) -> bool {
+        let name = crate::connector::command_name(cmd);
+        self.connector_commands.is_empty() || self.connector_commands.iter().any(|c| c == name)
     }
 
     /// Shows `text` as pending at once and hands it to the connector, as a reply to
@@ -1103,6 +1126,7 @@ mod tests {
                 account: AccountId("100".into()),
                 platform: Platform::Messenger,
                 display_name: "100".into(),
+                commands: vec![],
             },
         ))
         .unwrap();
@@ -1449,6 +1473,7 @@ mod tests {
                 account: AccountId("100".into()),
                 platform: Platform::Messenger,
                 display_name: "Me".into(),
+                commands: vec![],
             },
             &mut Vec::new(),
         );

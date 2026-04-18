@@ -113,6 +113,7 @@ pub async fn run(path: &Path) -> i32 {
                 platform: "messenger".into(),
                 account: "signed-out".into(),
                 display_name: None,
+                commands: wire::command_list(),
             });
             io.status(
                 WireStatus::AuthExpired,
@@ -185,6 +186,7 @@ async fn supervise(mut session: Session, io: &mut Io) -> i32 {
         platform: "messenger".into(),
         account: session.account.clone(),
         display_name: None,
+        commands: wire::command_list(),
     });
     let web = match Web::new() {
         Ok(w) => w,

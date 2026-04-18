@@ -33,6 +33,11 @@ Sign-in is manual: you sign in on messenger.com in the window that opens, and th
 saves the session only after Messenger accepts it. It never asks for your password or pasted
 cookies. When Messenger later signs the session out, run `./aio-messenger --direct login --replace`.
 
+Over plain SSH there is no screen for the Chrome window, so `login` stops and says so. Sign in
+on a computer with a screen, then copy the saved session file (shown by `doctor`, mode 600; it is
+a secret) to the same path on the server, for example with `scp`. `ssh -X` with an X server on
+your side also works.
+
 Direct mode talks to a separate Messenger connector over a local JSON-lines protocol; it does
 not use Matrix, Synapse, mautrix or a Matrix access token. With no Matrix setup and a saved
 session, plain `./aio-messenger` picks direct mode by itself; `AIO_MODE=direct` makes it the
