@@ -27,6 +27,7 @@ cd aio-messenger-cli
 ./aio-messenger --direct         # start the TUI
 ./aio-messenger --direct doctor  # toolchain, session, sign-in check, log summary
 ./aio-messenger --direct logout  # delete the saved session
+./aio-messenger --help           # every command and setting, without building anything
 ```
 
 Sign-in is manual: you sign in on messenger.com in the window that opens, and the connector
@@ -60,6 +61,8 @@ Type a message and press Enter to send it. Commands start with `/`; `/help` list
 - `/older` (or scroll up at the top) loads earlier messages; `/more` loads older chats.
 - `/retry` sends the last failed message again; `/reconnect` restarts a stopped connector; `/status` shows timings.
 - A pasted block keeps its line breaks; Alt+Enter adds one.
+- Sending is paced: a 6th message within 5 seconds, or a 31st within a minute, fails with "sending too
+  fast" instead of reaching Messenger; `/retry` it a moment later.
 
 ## Settings
 
@@ -72,6 +75,7 @@ Type a message and press Enter to send it. Commands start with `/`; `/help` list
 | `AIO_CHROME=/path` | Browser used for sign-in |
 | `AIO_PINS=/path` | Where pinned chats are saved (default `~/.config/aio/pins.json`) |
 | `AIO_MESSENGER_SESSION=/path` | Where the session is saved (default `~/.config/aio/messenger/session.json`) |
+| `AIO_CONNECTOR_LOG=/path` | Where the connector writes its log (default `~/.local/state/aio/messenger-connector.log`) |
 
 The chat on screen is marked read on Messenger while the terminal has focus, as the app does.
 Chats you muted in Messenger show 🔕 and do not ring.

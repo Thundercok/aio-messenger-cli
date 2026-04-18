@@ -26,6 +26,11 @@ const KNOWN_MESSAGES: usize = 5_000;
 pub const HISTORY_TIMEOUT: Duration = Duration::from_secs(10);
 pub const SEND_TIMEOUT: Duration = Duration::from_secs(15);
 const SEND_LABEL: &str = "46";
+/// Send pacing, so a stuck key, a paste loop or a script cannot flood a chat from the
+/// account (Meta limits fast senders). People typing stay far below both.
+const SEND_LIMITS: [(usize, Duration); 2] =
+    [(5, Duration::from_secs(5)), (30, Duration::from_secs(60))];
+pub const SENDING_TOO_FAST: &str = "sending too fast: wait a few seconds, then /retry";
 pub const ACTION_TIMEOUT: Duration = Duration::from_secs(15);
 // Task labels and payloads for reactions, edits and unsends: the field sets mautrix-meta
 // sends (pkg/messagix/socket, fc00d7b). Not yet checked against a real account here.
@@ -128,6 +133,8 @@ pub struct Engine {
     read_marks: HashMap<String, i64>,
     /// How far each other person has read, per chat, as last passed on.
     read_by: HashMap<(String, String), i64>,
+    /// When recent sends went out, for `SEND_LIMITS`.
+    recent_sends: VecDeque<Instant>,
 }
 
 /// Text as compared for a send's echo: Messenger may trim it and normalise line ends.
@@ -258,7 +265,18 @@ impl Engine {
             known_order: VecDeque::new(),
             read_marks: HashMap::new(),
             read_by: HashMap::new(),
+            recent_sends: VecDeque::new(),
         }
+    }
+
+    fn sending_too_fast(&self, now: Instant) -> bool {
+        SEND_LIMITS.iter().any(|&(most, window)| {
+            self.recent_sends
+                .iter()
+                .filter(|&&at| now.saturating_duration_since(at) < window)
+                .count()
+                >= most
+        })
     }
 
     /// No connection will come any more (signed out, checkpoint): answer from what is known.
@@ -446,7 +464,12 @@ impl Engine {
                         "signed out of Messenger: sign in again, then restart AIO",
                     )),
                     _ if !self.connected => Some(fail("not connected to Messenger")),
+                    _ if self.sending_too_fast(now) => Some(fail(SENDING_TOO_FAST)),
                     (Some(t), Some(key), WireContent::Text { text }) => {
+                        let longest = SEND_LIMITS.iter().map(|l| l.1).max().unwrap_or_default();
+                        self.recent_sends
+                            .retain(|&at| now.saturating_duration_since(at) < longest);
+                        self.recent_sends.push_back(now);
                         out.tasks.push(Task {
                             label: SEND_LABEL,
                             queue: key.to_string(),
@@ -1144,6 +1167,43 @@ mod tests {
             &out.events[0],
             WireEvent::SendFailed { local: 3, .. }
         ));
+    }
+
+    #[test]
+    fn sends_are_paced_per_few_seconds_and_per_minute() {
+        let (mut e, now) = engine();
+        let send = |local| WireCommand::Send {
+            conversation: "222".into(),
+            local,
+            reply_to: None,
+            mentions: vec![],
+            content: WireContent::Text { text: "x".into() },
+        };
+        let refused = |out: &Output| matches!(&out.events[..], [WireEvent::SendFailed { error, .. }] if error == SENDING_TOO_FAST);
+        for local in 0..5 {
+            let out = e.on_command(send(local), now, TS * 1000);
+            assert_eq!(out.tasks.len(), 1, "send {local}");
+        }
+        let out = e.on_command(send(5), now + Duration::from_secs(4), TS * 1000);
+        assert!(out.tasks.is_empty() && refused(&out));
+        // A refused send does not count, so the burst window frees up on time.
+        let mut at = now + Duration::from_secs(5);
+        let mut local = 6;
+        let mut sent = 5;
+        while sent < 30 {
+            let out = e.on_command(send(local), at, TS * 1000);
+            assert_eq!(out.tasks.len(), 1, "send {local}");
+            sent += 1;
+            local += 1;
+            if sent % 5 == 0 {
+                at += Duration::from_secs(5);
+            }
+        }
+        // 30 in the last minute: the next waits until the first falls out of it.
+        let out = e.on_command(send(local), at, TS * 1000);
+        assert!(refused(&out));
+        let out = e.on_command(send(local + 1), now + Duration::from_secs(60), TS * 1000);
+        assert_eq!(out.tasks.len(), 1);
     }
 
     #[test]

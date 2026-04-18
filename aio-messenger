@@ -88,6 +88,36 @@ direct_doctor() {
   echo "result:    $verdict"
 }
 
+usage() {
+  cat <<EOF
+usage: $SELF [--direct | --matrix] [command]
+
+Direct mode (Messenger without Matrix):
+  $SELF --direct login [--replace]   sign in (opens Chrome) and save the session
+  $SELF --direct                     start the TUI
+  $SELF --direct doctor              setup and sign-in report for bug reports (no secrets)
+  $SELF --direct logout              delete the saved session
+  $SELF --direct --help              the TUI's own options and keys
+
+Matrix mode (Synapse + mautrix bridges, README section Matrix mode):
+  $SELF --matrix                     start services and the TUI
+  $SELF --services-only              start the services only
+  $SELF --stop                       stop the services
+
+With neither flag: \$AIO_MODE (direct or matrix), else Matrix when it is set up, else
+direct when a Messenger session is saved.
+
+Environment: AIO_MODE, AIO_MESSENGER_SESSION (session file, now $(session_file)),
+AIO_CONNECTOR_LOG, AIO_PINS, AIO_CHROME, AIO_NOTIFY, AIO_BELL, AIO_READ_RECEIPTS.
+README, section Settings, says what each does.
+EOF
+}
+
+# Launcher help needs nothing built or set up.
+case "${1:-}" in
+  -h|--help|help) usage; exit 0 ;;
+esac
+
 export NO_PROXY="127.0.0.1,localhost"
 export no_proxy="127.0.0.1,localhost"
 
