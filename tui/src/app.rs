@@ -34,7 +34,7 @@ pub const DIRECT_HELP: [&str; 11] = [
     "/find TEXT search the loaded messages · /older earlier messages · /more older chats",
     "/mute [15m|1h|8h|1d|forever] · /unmute · /pin keeps a chat at the top · /unpin",
     "/retry resend a failed message · /reconnect · /status timings",
-    "Keys: ←→ chat · ^O pick a chat · ^T filter · ^F dock or full screen · ^D quit",
+    "Keys: ←→ chat · ^O pick a chat · ^F dock or full screen · ^D quit",
     "/lines N or /tall changes the dock height",
     "AIO_NOTIFY=1 desktop notifications · AIO_BELL=0 no bell · AIO_READ_RECEIPTS=0 (README)",
 ];
@@ -307,10 +307,21 @@ impl App {
     }
 
     pub fn cycle_platform_filter(&mut self) {
+        if self.direct.is_some() {
+            self.status = "Direct mode has Messenger chats only".into();
+            return;
+        }
         self.set_platform_filter(self.platform_filter.next());
     }
 
     pub fn set_platform_filter(&mut self, filter: PlatformFilter) {
+        // Direct mode has Messenger chats only: an iMessage or Zalo filter would show nothing.
+        if self.direct.is_some()
+            && !matches!(filter, PlatformFilter::All | PlatformFilter::Messenger)
+        {
+            self.status = "Direct mode has Messenger chats only".into();
+            return;
+        }
         self.platform_filter = filter;
         self.select_index(0);
         let count = self.visible_indices().len();

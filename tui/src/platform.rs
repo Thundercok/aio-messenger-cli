@@ -158,12 +158,16 @@ impl Default for BridgeHealth {
 }
 
 impl BridgeHealth {
-    /// Compact `M● i● Z●` indicator spans (8 visible columns).
+    /// Compact `M● i● Z●` indicator spans. A platform that is not set up here at all (always
+    /// iMessage and Zalo in direct mode) gets no dot: a gray dot reads as "something is off".
     pub fn dot_spans(&self) -> Vec<Span<'static>> {
         let mut out = Vec::with_capacity(8);
         let items = [("M", &self.meta), ("i", &self.imessage), ("Z", &self.zalo)];
-        for (idx, (ch, st)) in items.into_iter().enumerate() {
-            if idx > 0 {
+        for (ch, st) in items {
+            if *st == BridgeStatus::Unconfigured {
+                continue;
+            }
+            if !out.is_empty() {
                 out.push(Span::raw(" "));
             }
             out.push(Span::styled(ch, Style::default().fg(Color::DarkGray)));
@@ -172,9 +176,11 @@ impl BridgeHealth {
         out
     }
 
-    pub fn dot_width() -> usize {
-        // "M● i● Z●" -> 8 chars
-        8
+    pub fn dot_width(&self) -> usize {
+        self.dot_spans()
+            .iter()
+            .map(|s| s.content.chars().count())
+            .sum()
     }
 
     pub fn warning_banner(&self) -> Option<String> {
@@ -212,6 +218,26 @@ impl BridgeHealth {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn platforms_that_are_not_set_up_get_no_dot() {
+        let text = |h: &BridgeHealth| {
+            h.dot_spans()
+                .iter()
+                .map(|s| s.content.to_string())
+                .collect::<String>()
+        };
+        let direct = BridgeHealth {
+            meta: BridgeStatus::Connected,
+            imessage: BridgeStatus::Unconfigured,
+            zalo: BridgeStatus::Unconfigured,
+        };
+        assert_eq!(text(&direct), "M●");
+        assert_eq!(direct.dot_width(), 2);
+        let all = BridgeHealth::default();
+        assert_eq!(text(&all), "M● i● Z●");
+        assert_eq!(all.dot_width(), 8);
+    }
 
     #[test]
     fn classifies_all_three_bridges() {
