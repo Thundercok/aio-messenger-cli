@@ -692,7 +692,10 @@ pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
                         .add_modifier(Modifier::BOLD),
                 ),
                 if app.input.is_empty() {
-                    Span::styled("Message or /help…", Style::default().fg(Color::DarkGray))
+                    Span::styled(
+                        app.read_only_reason().unwrap_or("Message or /help…"),
+                        Style::default().fg(Color::DarkGray),
+                    )
                 } else {
                     Span::raw(visible)
                 },
@@ -1147,7 +1150,9 @@ fn draw_input(f: &mut Frame, app: &App, area: Rect) {
     let cursor_char = app.input[..app.cursor_byte].chars().count();
     let (visible, cursor_col) = input_window(&shown, cursor_char, max_in);
 
-    let text = if app.input.is_empty() && !active {
+    let text = if let (true, Some(why)) = (app.input.is_empty(), app.read_only_reason()) {
+        Span::styled(why, Style::default().fg(Color::DarkGray))
+    } else if app.input.is_empty() && !active {
         Span::styled(
             "Press Enter or Tab to type…",
             Style::default().fg(Color::DarkGray),
