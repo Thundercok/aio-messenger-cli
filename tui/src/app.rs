@@ -39,6 +39,8 @@ pub const DIRECT_HELP: [&str; 11] = [
     "AIO_NOTIFY=1 desktop notifications · AIO_BELL=0 no bell · AIO_READ_RECEIPTS=0 (README)",
 ];
 pub const MAX_INLINE_LINES: u16 = 24;
+/// Shown when an end-to-end encrypted chat is opened; cleared when another chat is.
+const E2EE_STATUS: &str = "End-to-end encrypted: read-only, may look empty";
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub enum Focus {
@@ -1220,7 +1222,9 @@ impl App {
             .conversation(&id)
             .is_some_and(|c| c.end_to_end_encrypted)
         {
-            self.status = "End-to-end encrypted: read-only, may look empty".into();
+            self.status = E2EE_STATUS.into();
+        } else if self.status == E2EE_STATUS {
+            self.status.clear();
         }
         self.project_messages(&id);
         self.project_unread();
@@ -2717,7 +2721,7 @@ done
     }
 
     #[test]
-    fn an_empty_chat_list_and_a_chat_name_that_matches_nothing_are_said_plainly() {
+    fn chat_list_edge_cases_and_per_chat_notices_are_said_plainly() {
         use crate::aio_core::{Account, AccountId, Capabilities, ConnectorEvent, Conversation};
         use crate::connector::HostEvent;
         use crate::platform::Platform;
@@ -2764,7 +2768,7 @@ done
                     last_activity_ms: 10 - i as i64,
                     unread_count: 0,
                     unread_known: true,
-                    end_to_end_encrypted: false,
+                    end_to_end_encrypted: t.starts_with("Khoá"),
                     muted_until_ms: 0,
                     capabilities: Capabilities::FULL,
                 })
@@ -2793,5 +2797,12 @@ done
         app.handle_events();
         assert_eq!(app.status, "2 chats");
         assert_eq!(app.current_room.as_deref(), Some("1"));
+
+        let (mut app, tx) = make(None);
+        send(&tx, list(&["Khoá Lan", "Mẹ"]));
+        app.handle_events();
+        assert_eq!(app.status, E2EE_STATUS, "the newest chat is encrypted");
+        app.select_index(1);
+        assert!(app.status.is_empty(), "Mẹ is not encrypted: {}", app.status);
     }
 }
