@@ -1026,7 +1026,14 @@ impl App {
             "/status" | "/metrics" => {
                 let d = self.direct.as_ref().expect("direct mode");
                 let state = if d.running() { "running" } else { "stopped" };
-                format!("connector {state} · {}", d.metrics_report())
+                let report = d.metrics_report();
+                // The whole report, one figure per line: the status line cuts it off.
+                self.help = Some(
+                    std::iter::once(format!("connector {state}"))
+                        .chain(report.split(" · ").map(String::from))
+                        .collect(),
+                );
+                "Status is shown above the input; Enter closes it".into()
             }
             "/older" => {
                 let Some(rid) = self.current_room.clone() else {
@@ -1153,6 +1160,22 @@ impl App {
             self.status = "Sending files is not available in direct mode yet".into();
             return;
         }
+        // Every command was handled before this point, so a `/word` here is a typo of one;
+        // sending it would post the typo to the chat. `//` sends text that starts with `/`.
+        let msg = match msg.strip_prefix("//") {
+            Some(rest) => format!("/{rest}"),
+            None => {
+                if let Some(word) = command_word(&msg) {
+                    self.status = if matches!(word, "/paste" | "/p" | "/send") {
+                        "Sending files is not available in direct mode yet".into()
+                    } else {
+                        format!("Unknown command {word} (/help lists them; // sends text starting with /)")
+                    };
+                    return;
+                }
+                msg
+            }
+        };
         let id = ConversationId(rid.clone());
         let res = self
             .direct
@@ -1696,6 +1719,14 @@ fn direct_error_text(e: &AppError) -> String {
     }
 }
 
+/// The `/word` a message starts with, when it looks like a command rather than text such as
+/// a path (`/usr/bin`) or a lone slash.
+fn command_word(msg: &str) -> Option<&str> {
+    let word = msg.split_whitespace().next()?;
+    let name = word.strip_prefix('/')?;
+    (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphabetic())).then_some(word)
+}
+
 /// The end of the connector's log: enough for its last line, without reading a large file.
 fn log_tail(path: &std::path::Path) -> Option<String> {
     use std::io::{Read, Seek, SeekFrom};
@@ -2118,6 +2149,16 @@ done
     }
 
     #[test]
+    fn a_typo_of_a_command_is_caught_and_paths_are_not() {
+        assert_eq!(command_word("/unsnd"), Some("/unsnd"));
+        assert_eq!(command_word("/foo bar"), Some("/foo"));
+        assert_eq!(command_word("/usr/bin/env"), None);
+        assert_eq!(command_word("/ "), None);
+        assert_eq!(command_word("hello /foo"), None);
+        assert_eq!(command_word("/2"), None);
+    }
+
+    #[test]
     fn a_stopped_connector_is_explained_by_its_last_log_line() {
         assert_eq!(
             last_log_line("starting\nlogin failed: no session\n\n").as_deref(),
@@ -2218,6 +2259,21 @@ done
         assert_eq!(bodies, ["chào cả nhóm", "chào", "ok"]);
         assert_eq!(app.messages["222"][1].sender, direct::ME);
 
+        // A mistyped command stays here; `//` sends text that starts with a slash.
+        app.execute_input("/unsnd".into(), false);
+        assert!(
+            app.status.starts_with("Unknown command /unsnd"),
+            "{}",
+            app.status
+        );
+        assert_eq!(app.messages["222"].len(), 3, "the typo was not sent");
+        app.execute_input("//shrug".into(), false);
+        assert!(
+            app.messages["222"][3].body.starts_with("/shrug"),
+            "{}",
+            app.messages["222"][3].body
+        );
+
         assert_eq!(app.read_only_reason(), None);
         // Switching to the encrypted chat: read-only, and sending is refused locally.
         app.select_index(1);
@@ -2262,13 +2318,15 @@ done
         app.execute_input("/o".into(), false);
         assert!(app.status.contains("No media"), "{}", app.status);
         app.execute_input("/status".into(), false);
-        assert!(app.status.contains("send.ack n=1"), "{}", app.status);
+        let shown = app.help.clone().unwrap_or_default();
+        for metric in ["send.ack n=1", "startup.first_list n=1", "ui.incoming n=1"] {
+            assert!(shown.iter().any(|l| l.starts_with(metric)), "{shown:?}");
+        }
+        assert_eq!(shown[0], "connector running");
         assert!(
-            app.status.contains("startup.first_list n=1"),
-            "{}",
-            app.status
+            shown.iter().any(|l| l.starts_with("send.ack n=1")),
+            "{shown:?}"
         );
-        assert!(app.status.contains("ui.incoming n=1"), "{}", app.status);
 
         // Nothing went through the Matrix channel.
         assert!(app.rx.try_recv().is_err());
