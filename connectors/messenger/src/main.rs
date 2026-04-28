@@ -116,11 +116,12 @@ async fn check(path: &std::path::Path) -> i32 {
     match web.home(&s.jar).await {
         Ok((state, config)) => {
             println!(
-                "account {}: {:?}{}",
+                "account {}: {} ({:?}{})",
                 s.account,
+                state.explain(),
                 state,
                 if config.is_some() {
-                    " (client config found)"
+                    ", client config found"
                 } else {
                     ""
                 }

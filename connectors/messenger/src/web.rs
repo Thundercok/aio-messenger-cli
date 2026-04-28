@@ -23,6 +23,27 @@ pub enum PageState {
     Unknown,
 }
 
+impl PageState {
+    /// What `check` tells a person, with the next step.
+    pub fn explain(self) -> &'static str {
+        match self {
+            Self::Active => "signed in: Messenger accepts this session",
+            Self::LoginRequired => {
+                "signed out: sign in again with aio-messenger --direct login --replace"
+            }
+            Self::Checkpoint => {
+                "Meta wants a confirmation: open messenger.com in a browser, confirm, then \
+                 sign in again with aio-messenger --direct login --replace"
+            }
+            Self::Blocked => "Meta refused the request for now: try again later",
+            Self::Unknown => {
+                "Messenger's page was not recognised: run aio-messenger --direct doctor and \
+                 include its output in a bug report"
+            }
+        }
+    }
+}
+
 /// Thresholds and markers from Beirun/messenger-cli's `classify`, plus the checkpoint URL.
 pub fn classify(url: &str, body: &str) -> PageState {
     if url.contains("/checkpoint") {
@@ -147,6 +168,24 @@ fn short(e: &reqwest::Error) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_page_state_says_what_to_do() {
+        for s in [
+            PageState::Active,
+            PageState::LoginRequired,
+            PageState::Checkpoint,
+            PageState::Blocked,
+            PageState::Unknown,
+        ] {
+            assert!(s.explain().contains(": "), "{s:?}");
+        }
+        assert!(
+            PageState::LoginRequired
+                .explain()
+                .contains("--direct login --replace")
+        );
+    }
 
     #[test]
     fn classifies_pages() {
