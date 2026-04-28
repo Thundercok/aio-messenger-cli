@@ -817,19 +817,16 @@ pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
                     continue;
                 }
                 let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-                if key.code == KeyCode::Char('d') && ctrl {
-                    break UiExit::Quit;
-                }
                 if key.code == KeyCode::Char('f') && ctrl {
                     break UiExit::SwitchMode;
                 }
-                if key.code == KeyCode::Char('c') && ctrl {
-                    if app.input.is_empty() {
-                        break UiExit::Quit;
+                if let KeyCode::Char(c @ ('c' | 'd')) = key.code {
+                    if ctrl {
+                        if app.quit_requested(c) {
+                            break UiExit::Quit;
+                        }
+                        continue;
                     }
-                    app.input.clear();
-                    app.cursor_byte = 0;
-                    continue;
                 }
                 if key.modifiers.contains(KeyModifiers::ALT) {
                     if let KeyCode::Char(c @ '1'..='9') = key.code {
@@ -1313,7 +1310,10 @@ pub fn run_fullscreen(app: &mut App) -> io::Result<UiExit> {
                 }
                 let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
                 if key.code == KeyCode::Char('c') && ctrl {
-                    break UiExit::Quit;
+                    if app.quit_requested('c') {
+                        break UiExit::Quit;
+                    }
+                    continue;
                 }
                 if key.code == KeyCode::Char('f') && ctrl {
                     break UiExit::SwitchMode;
