@@ -484,7 +484,13 @@ impl App {
             if let Ok(n) = n_str.trim().parse::<u16>() {
                 let clamped = n.clamp(MIN_INLINE_LINES, MAX_INLINE_LINES);
                 self.inline_lines = clamped;
-                self.status = format!("Dock height: {clamped} lines");
+                self.status = if clamped == n {
+                    format!("Dock height: {clamped} lines")
+                } else {
+                    format!(
+                        "Dock height: {clamped} lines ({MIN_INLINE_LINES} to {MAX_INLINE_LINES})"
+                    )
+                };
                 return CommandAction::ResizeInline(clamped);
             }
             self.status = format!("Usage: /lines {MIN_INLINE_LINES}..{MAX_INLINE_LINES}");
@@ -1069,11 +1075,16 @@ impl App {
                     .iter()
                     .find(|r| r.id == rid)
                     .map_or_else(|| "this chat".to_owned(), |r| r.name.clone());
+                let d = self.direct.as_mut().expect("direct mode");
+                let muted = d
+                    .store
+                    .conversation(&ConversationId(rid.clone()))
+                    .is_some_and(|c| c.muted_until_ms < 0 || c.muted_until_ms > now_ms());
                 match until {
                     Err(e) => e,
+                    Ok(0) if !muted => format!("Notifications for {name} are already on"),
                     Ok(until) => {
                         use chrono::TimeZone;
-                        let d = self.direct.as_mut().expect("direct mode");
                         match d.mute(&ConversationId(rid), until) {
                             Err(e) => format!("Not done: {e}"),
                             Ok(()) if until == 0 => {
@@ -2057,6 +2068,12 @@ mod tests {
             app.execute_input("/lines 2".into(), false),
             CommandAction::ResizeInline(MIN_INLINE_LINES)
         );
+        assert_eq!(
+            app.status, "Dock height: 6 lines (6 to 24)",
+            "says why not 2"
+        );
+        app.execute_input("/lines 10".into(), false);
+        assert_eq!(app.status, "Dock height: 10 lines");
     }
 
     #[test]
@@ -2527,6 +2544,8 @@ done
         app.input.clear();
         app.cursor_byte = 0;
 
+        app.execute_input("/unmute".into(), false);
+        assert_eq!(app.status, "Notifications for Team are already on");
         app.execute_input("/mute 2w".into(), false);
         assert!(app.status.starts_with("/mute [15m"), "{}", app.status);
         app.execute_input("/mute".into(), false);
