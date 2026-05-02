@@ -758,8 +758,9 @@ impl App {
             .cloned()
     }
 
-    pub fn handle_events(&mut self) {
-        self.poll_direct();
+    /// Applies what arrived since the last frame; true if anything did.
+    pub fn handle_events(&mut self) -> bool {
+        let mut changed = self.poll_direct();
         if let (true, Some(d), Some(cur)) = (
             self.focused,
             self.direct.as_mut(),
@@ -768,6 +769,7 @@ impl App {
             d.mark_read(&ConversationId(cur.clone()));
         }
         while let Ok(ev) = self.rx.try_recv() {
+            changed = true;
             match ev {
                 UiEvent::RoomsLoaded(mut rooms) => {
                     let had_current = self.current_room.clone();
@@ -864,6 +866,7 @@ impl App {
                 UiEvent::Error(e) => self.status = format!("Error: {e}"),
             }
         }
+        changed
     }
 
     // --- Direct mode ---
@@ -1296,13 +1299,13 @@ impl App {
     }
 
     /// Applies what the connector sent since the last frame. Never blocks.
-    fn poll_direct(&mut self) {
+    fn poll_direct(&mut self) -> bool {
         let Some(d) = self.direct.as_mut() else {
-            return;
+            return false;
         };
         let events = d.poll();
         if events.is_empty() {
-            return;
+            return false;
         }
         let mut rooms_changed = false;
         let mut first_list = false;
@@ -1412,6 +1415,7 @@ impl App {
                 d.switch_shown(&ConversationId(cur));
             }
         }
+        true
     }
 
     fn project_rooms(&mut self) {
