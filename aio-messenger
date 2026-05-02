@@ -17,9 +17,11 @@ ensure_built() {
     fi
     # Build from the crate's directory so rustup applies its rust-toolchain.toml; with
     # --manifest-path alone rustup picks the toolchain from the caller's directory.
-    (cd "${manifest:h}" && cargo build --release)
+    # Only a build that does something is shown: the "Finished" line of a no-op build would
+    # be left above the docked TUI on every start. A failed build still fails (pipefail).
+    (cd "${manifest:h}" && cargo build --release 2>&1) | sed '/^ *Finished /d' >&2
   elif [[ ! -x "$bin" ]]; then
-    echo "aio-messenger: cargo is needed to build $bin" >&2
+    echo "aio-messenger: Rust's cargo is needed to build ${bin:t}; install it from https://rustup.rs" >&2
     exit 1
   fi
 }
