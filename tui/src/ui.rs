@@ -350,7 +350,7 @@ fn build_message_lines(
 fn draw_inline_header(f: &mut Frame, app: &App, area: Rect) {
     let total_unread: usize = app.unread.values().sum();
     let unread_badge = if total_unread > 0 {
-        format!(" ● {total_unread}")
+        format!(" ● {total_unread} unread (^U)")
     } else {
         String::new()
     };
@@ -1572,6 +1572,22 @@ mod tests {
         direct.set_platform_filter(PlatformFilter::Zalo);
         assert_eq!(direct.platform_filter, PlatformFilter::All);
         assert_eq!(direct.status, "Direct mode has Messenger chats only");
+
+        direct.unread.insert("333".into(), 2);
+        let mut term = Terminal::new(TestBackend::new(60, 1)).unwrap();
+        term.draw(|f| draw_inline_header(f, &direct, f.area()))
+            .unwrap();
+        let top: String = term
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(
+            top.contains("Team") && top.contains("● 2 unread (^U)"),
+            "{top}"
+        );
     }
 
     #[test]
