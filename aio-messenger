@@ -55,7 +55,8 @@ matrix_ready() {
 # What a bug report needs, without cookies or message text.
 direct_doctor() {
   local bin="$1" sf log perms verdict
-  echo "rustc:     $(rustc --version 2>/dev/null || echo 'not found')"
+  # The connector's own pinned toolchain, which may differ from the default one.
+  echo "rustc:     $( (cd "$CONNECTOR_DIR" && rustc --version) 2>/dev/null || echo 'not found') (for the connector)"
   echo "rustup:    $(command -v rustup >/dev/null 2>&1 && echo yes || echo no)"
   echo "connector: $bin ($("$bin" --version 2>/dev/null || echo 'not runnable'))"
   sf=$(session_file)
@@ -81,7 +82,9 @@ direct_doctor() {
   log=$(connector_log)
   if [[ -f "$log" ]]; then
     echo "log:       $log ($(wc -c <"$log" | tr -d ' ') bytes)"
-    grep -E 'connected in|threads|lost|signed out|failed|error' "$log" 2>/dev/null | tail -n 5 | sed 's/^/  /'
+    # No matching line is normal; under pipefail it must not end the report.
+    { grep -E 'connected in|threads|lost|signed out|failed|error' "$log" 2>/dev/null || true; } \
+      | tail -n 5 | sed 's/^/  /'
   else
     echo "log:       none yet at $log"
   fi
