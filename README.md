@@ -60,7 +60,8 @@ Type a message and press Enter to send it. Commands start with `/`; `/help` list
 - `/pin` keeps the chat at the top of the list (📌), `/unpin` undoes it; pins are saved by chat id only.
 - `/older` (or scroll up at the top) loads earlier messages; `/more` loads older chats.
 - `/retry` sends the last failed message again; `/reconnect` restarts a stopped connector; `/status` shows timings.
-- A pasted block keeps its line breaks; Alt+Enter adds one.
+- A pasted block keeps its line breaks; ^J adds one. Alt+Enter does too where the terminal sends Alt
+  (on macOS: Terminal "Use Option as Meta key", iTerm2 Option key "Esc+"); without that it is a plain Enter.
 - A mistyped command (`/unsnd`) is not sent to the chat; start a message with `//` to send text that
   begins with `/`.
 - Sending is paced: a 6th message within 5 seconds, or a 31st within a minute, fails with "sending too

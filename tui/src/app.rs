@@ -26,7 +26,7 @@ pub const DEFAULT_INLINE_LINES: u16 = 10;
 
 /// What /help shows in direct mode, one entry per line, most used first.
 pub const DIRECT_HELP: [&str; 11] = [
-    "Type a message and press Enter · Alt+Enter new line · a paste keeps its line breaks",
+    "Type a message and press Enter · ^J (or Alt+Enter) new line · a paste keeps its line breaks",
     "In a group, @name tags someone; Tab after @ and a few letters completes the name",
     "/reply TEXT · /react 👍 [N] · /unreact [N] · /edit TEXT · /unsend · /delete [N] (type twice)",
     "/o [N] open · /s [N] save an attachment · /link [N] open a link · /copy [N] copy text",
@@ -1625,7 +1625,7 @@ impl App {
         }
     }
 
-    /// Inserts a line break (Alt+Enter), except in login or a slash command.
+    /// Inserts a line break (^J or Alt+Enter), except in login or a slash command.
     pub fn insert_newline(&mut self) {
         if !self.login_mode && !self.input.starts_with('/') {
             self.insert_char('\n');
