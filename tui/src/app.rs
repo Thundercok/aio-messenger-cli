@@ -613,6 +613,19 @@ impl App {
     /// dragged-in file path sends that file, anything else is text.
     pub fn submit(&mut self, msg: String) {
         let Some(rid) = self.current_room.clone() else {
+            // Nowhere to send it yet (chats still loading, or none open): hand the text
+            // back instead of dropping it.
+            let loading = self.rooms.is_empty() && !(self.direct.is_some() && self.chats_listed);
+            self.status = format!(
+                "{}: your text is kept; Enter sends it once a chat is open (^O picks one)",
+                if loading {
+                    "Chats are still loading"
+                } else {
+                    "No chat is open"
+                }
+            );
+            self.cursor_byte = msg.len();
+            self.input = msg;
             return;
         };
         if self.direct.is_some() {
@@ -1884,6 +1897,21 @@ fn mention_candidates(people: &[crate::aio_core::Participant], typed: &str) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_sent_before_any_chat_is_open_is_handed_back() {
+        let mut app = test_app();
+        assert!(app.current_room.is_none());
+        app.execute_input("chào cả nhà".into(), false);
+        assert_eq!(app.input, "chào cả nhà");
+        assert_eq!(app.cursor_byte, "chào cả nhà".len());
+        assert!(
+            app.status
+                .starts_with("Chats are still loading: your text is kept"),
+            "{}",
+            app.status
+        );
+    }
 
     #[test]
     fn tags_complete_with_or_without_vietnamese_accents() {
