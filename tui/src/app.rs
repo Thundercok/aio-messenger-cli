@@ -24,6 +24,9 @@ use crate::{
 pub const MIN_INLINE_LINES: u16 = 6;
 pub const DEFAULT_INLINE_LINES: u16 = 10;
 
+/// A command that acts on a chat, typed before one is open.
+const NO_CHAT_OPEN: &str = "No chat is open yet: open one (^O) and type the command again";
+
 /// What /help shows in direct mode, one entry per line, most used first.
 pub const DIRECT_HELP: [&str; 11] = [
     "Type a message and press Enter · ^J (or Alt+Enter) new line · a paste keeps its line breaks",
@@ -931,6 +934,7 @@ impl App {
             }
             "/retry" => {
                 let Some(rid) = self.current_room.clone() else {
+                    self.status = NO_CHAT_OPEN.into();
                     return true;
                 };
                 let id = ConversationId(rid.clone());
@@ -961,6 +965,7 @@ impl App {
             "/p" | "/paste" | "/send" => "Sending files is not available in direct mode yet".into(),
             "/find" => {
                 let Some(rid) = self.current_room.clone() else {
+                    self.status = NO_CHAT_OPEN.into();
                     return true;
                 };
                 let query = msg.trim_start()["/find".len()..].trim();
@@ -995,6 +1000,7 @@ impl App {
             }
             "/link" | "/copy" => {
                 let Some(rid) = self.current_room.clone() else {
+                    self.status = NO_CHAT_OPEN.into();
                     return true;
                 };
                 let n = match msg.split_whitespace().nth(1).map(str::parse::<usize>) {
@@ -1046,12 +1052,14 @@ impl App {
             }
             "/react" | "/unreact" | "/reply" | "/edit" | "/unsend" | "/delete" => {
                 let Some(rid) = self.current_room.clone() else {
+                    self.status = NO_CHAT_OPEN.into();
                     return true;
                 };
                 self.message_action(cmd, rid, msg)
             }
             "/pin" | "/unpin" => {
                 let Some(rid) = self.current_room.clone() else {
+                    self.status = NO_CHAT_OPEN.into();
                     return true;
                 };
                 let pin = cmd == "/pin";
@@ -1078,6 +1086,7 @@ impl App {
             }
             "/mute" | "/unmute" => {
                 let Some(rid) = self.current_room.clone() else {
+                    self.status = NO_CHAT_OPEN.into();
                     return true;
                 };
                 let arg = msg.split_whitespace().nth(1).unwrap_or("");
@@ -1134,6 +1143,7 @@ impl App {
             }
             "/older" => {
                 let Some(rid) = self.current_room.clone() else {
+                    self.status = NO_CHAT_OPEN.into();
                     return true;
                 };
                 let d = self.direct.as_mut().expect("direct mode");
@@ -2906,6 +2916,22 @@ done
         app.handle_events();
         assert!(app.no_chat_text().starts_with("No chats yet"));
         assert_eq!(app.status, app.no_chat_text());
+        for cmd in [
+            "/find lan",
+            "/react 👍",
+            "/copy",
+            "/pin",
+            "/mute 1h",
+            "/older",
+        ] {
+            app.execute_input(cmd.into(), false);
+            assert_eq!(app.status, NO_CHAT_OPEN, "{cmd}");
+        }
+        app.execute_input("chào".into(), false);
+        assert!(app.status.starts_with("No chat is open: your text is kept"));
+        assert_eq!(app.input, "chào");
+        app.input.clear();
+        app.cursor_byte = 0;
 
         let (mut app, tx) = make(Some("Lam"));
         send(&tx, list(&["Mẹ", "Lan"]));
