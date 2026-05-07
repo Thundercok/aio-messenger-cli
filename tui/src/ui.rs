@@ -1288,10 +1288,16 @@ fn draw_input(f: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_status(f: &mut Frame, app: &App, area: Rect) {
-    let help = if app.direct.is_some() {
-        "↑↓/jk chats · / search · ^B sidebar · ^F dock · Enter/Tab focus · /help · q quit"
-    } else {
-        "↑↓/jk chats · / search · ^T filter · ^B sidebar · ^F dock · Enter/Tab focus · r refresh · q quit"
+    // The keys for where typing goes now: list keys like j/k or q mean nothing in the input.
+    let help = match app.focus {
+        Focus::Input => "Enter send · ^J new line · Esc chat list · PgUp/PgDn scroll · ^F dock · /help",
+        Focus::Search => "type part of a name · Enter pick · Esc cancel",
+        Focus::Chats if app.direct.is_some() => {
+            "↑↓/jk chats · / search · ^B sidebar · ^F dock · Enter/Tab type · /help · q quit"
+        }
+        Focus::Chats => {
+            "↑↓/jk chats · / search · ^T filter · ^B sidebar · ^F dock · Enter/Tab type · r refresh · q quit"
+        }
     };
     let mut spans = if app.session.work_client {
         vec![Span::styled(
@@ -1524,6 +1530,41 @@ pub fn run_fullscreen(app: &mut App) -> io::Result<UiExit> {
 mod tests {
     use super::*;
     use crate::work_client::{SecretString, DEFAULT_HOMESERVER, DEFAULT_USER_ID};
+
+    #[test]
+    fn the_footer_names_the_keys_for_where_typing_goes() {
+        let session = std::sync::Arc::new(SessionContext::new(
+            DEFAULT_HOMESERVER.into(),
+            DEFAULT_USER_ID.into(),
+            SecretString::new(String::new()),
+            false,
+            false,
+        ));
+        let mut app = App::new_without_threads(
+            session,
+            true,
+            None,
+            PlatformFilter::All,
+            crate::app::DEFAULT_INLINE_LINES,
+        );
+        let footer = |app: &App| {
+            let mut term = Terminal::new(ratatui::backend::TestBackend::new(200, 1)).unwrap();
+            term.draw(|f| draw_status(f, app, f.area())).unwrap();
+            let buf = term.backend().buffer().clone();
+            buf.content.iter().map(|c| c.symbol()).collect::<String>()
+        };
+        app.focus = Focus::Input;
+        let s = footer(&app);
+        assert!(
+            s.contains("Enter send · ^J new line · Esc chat list"),
+            "{s}"
+        );
+        assert!(!s.contains("q quit") && !s.contains("jk"), "{s}");
+        app.focus = Focus::Search;
+        assert!(footer(&app).contains("Enter pick · Esc cancel"));
+        app.focus = Focus::Chats;
+        assert!(footer(&app).contains("↑↓/jk chats"));
+    }
 
     #[test]
     fn ctrl_j_and_alt_enter_both_start_a_new_line() {
