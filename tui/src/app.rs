@@ -1262,11 +1262,19 @@ impl App {
         res.unwrap_or_else(|e| format!("Not done: {e}"))
     }
 
+    /// Puts text that could not go out back in the input, so nothing typed is lost.
+    fn hand_back(&mut self, text: String) {
+        self.cursor_byte = text.len();
+        self.input = text;
+    }
+
     fn submit_direct(&mut self, rid: String, msg: String) {
         if as_file_path(&msg).is_some() {
             self.status = "Sending files is not available in direct mode yet".into();
+            self.hand_back(msg);
             return;
         }
+        let typed = msg.clone();
         // Every command was handled before this point, so a `/word` here is a typo of one;
         // sending it would post the typo to the chat. `//` sends text that starts with `/`.
         let msg = match msg.strip_prefix("//") {
@@ -1278,23 +1286,32 @@ impl App {
                     } else {
                         format!("Unknown command {word} (/help lists them; // sends text starting with /)")
                     };
+                    self.hand_back(msg);
                     return;
                 }
                 msg
             }
         };
         let id = ConversationId(rid.clone());
-        let res = self
-            .direct
-            .as_mut()
-            .expect("direct mode")
-            .send_text(&id, msg);
+        let d = self.direct.as_mut().expect("direct mode");
+        let shown = d.store.messages(&id).len();
+        let res = d.send_text(&id, msg);
+        // A refusal that left no failed copy in the chat (read-only chat, nothing to send)
+        // would otherwise lose the text; a failed copy is kept for /retry instead.
+        let kept_in_chat = d.store.messages(&id).len() > shown;
         match res {
             Ok(()) => {
                 self.record_send(&rid);
                 self.project_messages(&id);
             }
-            Err(e) => self.status = format!("Not sent: {e}"),
+            Err(e) => {
+                self.status = format!("Not sent: {e}");
+                if kept_in_chat {
+                    self.project_messages(&id);
+                } else {
+                    self.hand_back(typed);
+                }
+            }
         }
     }
 
@@ -2901,7 +2918,11 @@ done
                     unread_known: true,
                     end_to_end_encrypted: t.starts_with("Khoá"),
                     muted_until_ms: 0,
-                    capabilities: Capabilities::FULL,
+                    capabilities: if t.starts_with("Khoá") {
+                        Capabilities::READ_ONLY
+                    } else {
+                        Capabilities::FULL
+                    },
                 })
                 .collect(),
         };
@@ -2938,6 +2959,30 @@ done
         app.handle_events();
         assert_eq!(app.status, "No chat name contains “Lam”; opened the newest");
         assert_eq!(app.current_room.as_deref(), Some("0"));
+
+        // Text that cannot go out comes back to the input instead of vanishing.
+        let (mut app, tx) = make(Some("khoa"));
+        send(&tx, list(&["Mẹ", "Khoá Lan"]));
+        app.handle_events();
+        assert_eq!(app.current_room.as_deref(), Some("1"));
+        app.execute_input("em đây".into(), false);
+        assert!(
+            app.status.starts_with("Not sent: end-to-end"),
+            "{}",
+            app.status
+        );
+        assert_eq!(app.input, "em đây");
+        app.execute_input("/unsnd".into(), false);
+        assert!(app.status.starts_with("Unknown command /unsnd"));
+        assert_eq!(app.input, "/unsnd");
+        // Without a connector the message stays in the chat as failed, for /retry,
+        // so the input is not filled a second time.
+        app.input.clear();
+        app.cursor_byte = 0;
+        app.select_index(0);
+        app.execute_input("về chưa".into(), false);
+        assert_eq!(app.status, "Not sent: the connector is not running");
+        assert!(app.input.is_empty());
 
         let (mut app, tx) = make(Some("lan"));
         send(&tx, list(&["Mẹ", "Lan"]));
