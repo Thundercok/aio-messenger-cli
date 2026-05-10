@@ -31,7 +31,7 @@ const NO_CHAT_OPEN: &str = "No chat is open yet: open one (^O) and type the comm
 pub const DIRECT_HELP: [&str; 11] = [
     "Type a message and press Enter · ^J (or Alt+Enter) new line · a paste keeps its line breaks",
     "In a group, @name tags someone; Tab after @ and a few letters completes the name",
-    "/reply TEXT · /react 👍 [N] · /unreact [N] · /edit TEXT · /unsend · /delete [N] (type twice)",
+    "/reply TEXT · /react 👍|like|love|haha [N] · /unreact [N] · /edit TEXT · /unsend · /delete [N] (twice)",
     "/o [N] open · /s [N] save an attachment · /link [N] open a link · /copy [N] copy text",
     "N counts back from the newest message: 1 is the newest, 2 the one before",
     "/find TEXT search the loaded messages · /older earlier messages · /more older chats",
@@ -1199,17 +1199,27 @@ impl App {
             }
             "/react" | "/unreact" => {
                 let mut words = rest.split_whitespace();
-                let (emoji, n) = if cmd == "/react" {
-                    (words.next().unwrap_or(""), words.next())
+                let (word, n) = if cmd == "/react" {
+                    match (words.next().unwrap_or(""), words.next()) {
+                        // `/react 2 👍` means the same as `/react 👍 2`.
+                        (a, Some(b)) if a.parse::<usize>().is_ok() => (b, Some(a)),
+                        pair => pair,
+                    }
                 } else {
                     ("", words.next())
                 };
+                let named = reaction_emoji(word);
+                let emoji = named.as_deref().unwrap_or("");
                 let which = match n.map(str::parse::<usize>) {
                     None => Ok(Target::NewestFromOthers),
                     Some(Ok(n)) if n >= 1 => Ok(Target::Nth(n)),
                     Some(_) => Err("N counts back from the newest message: 1, 2, 3…".to_string()),
                 };
-                if cmd == "/react" && emoji.is_empty() {
+                if named.is_none() {
+                    Err(format!(
+                        "“{word}” is not an emoji: /react 👍, or like, love, haha, wow, sad, angry"
+                    ))
+                } else if cmd == "/react" && emoji.is_empty() {
                     Err("type an emoji after /react, like /react 👍".into())
                 } else {
                     which.and_then(|w| d.react(&id, w, emoji)).map(|to| {
@@ -1913,6 +1923,27 @@ fn new_thumbs(
         .collect()
 }
 
+/// What `/react WORD` sends: an emoji as typed, or Messenger's own reaction for one of its
+/// names (like, love, haha, wow, sad, angry), for terminals where an emoji is hard to type.
+/// Empty stays empty (no emoji given); a plain word that is not one of those is refused, so
+/// `/react xyz` never reaches Messenger as a "reaction".
+fn reaction_emoji(word: &str) -> Option<String> {
+    let named = match word.to_lowercase().as_str() {
+        "" => "",
+        "like" | "+1" | ":+1:" => "👍",
+        "love" | "heart" | "<3" => "❤️",
+        "haha" | "lol" => "😆",
+        "wow" => "😮",
+        "sad" => "😢",
+        "angry" => "😠",
+        _ => {
+            let emoji_like = !word.is_ascii() && !word.chars().any(|c| c.is_alphanumeric());
+            return emoji_like.then(|| word.to_owned());
+        }
+    };
+    Some(named.to_owned())
+}
+
 /// Display names of members whose name, or a word of it, starts with `typed` (any case),
 /// named members only, sorted and without repeats. Typed without accents it matches
 /// Vietnamese names with them ("duc" finds "Đức"); typed with accents it matches only
@@ -1953,6 +1984,23 @@ mod tests {
                 .starts_with("Chats are still loading: your text is kept"),
             "{}",
             app.status
+        );
+    }
+
+    #[test]
+    fn reactions_take_an_emoji_or_messengers_own_names() {
+        assert_eq!(reaction_emoji("👍").as_deref(), Some("👍"));
+        assert_eq!(reaction_emoji("❤").as_deref(), Some("❤"));
+        assert_eq!(reaction_emoji("Like").as_deref(), Some("👍"));
+        assert_eq!(reaction_emoji("haha").as_deref(), Some("😆"));
+        assert_eq!(reaction_emoji("<3").as_deref(), Some("❤️"));
+        assert_eq!(reaction_emoji("").as_deref(), Some(""));
+        assert_eq!(reaction_emoji("xyz"), None);
+        assert_eq!(reaction_emoji("2"), None);
+        assert_eq!(
+            reaction_emoji("đẹp"),
+            None,
+            "a Vietnamese word is not an emoji"
         );
     }
 
@@ -2746,6 +2794,14 @@ done
         assert!(app.status.contains("counts back"), "{}", app.status);
         app.execute_input("/react".into(), false);
         assert!(app.status.contains("type an emoji"), "{}", app.status);
+        app.execute_input("/react xyz".into(), false);
+        assert!(
+            app.status.contains("“xyz” is not an emoji"),
+            "{}",
+            app.status
+        );
+        app.execute_input("/react 9 ❤".into(), false);
+        assert!(app.status.contains("not loaded"), "{}", app.status);
 
         app.execute_input("/edit ừ nhé".into(), false);
         assert!(
