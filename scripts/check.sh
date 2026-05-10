@@ -33,6 +33,12 @@ if command -v zsh >/dev/null 2>&1; then
   # Once built, starting prints nothing of cargo's (it would sit above the docked TUI).
   out=$(AIO_MESSENGER_SESSION="$tmp/session.json" zsh "$ROOT/aio-messenger" --direct path 2>&1)
   [ "$out" = "$tmp/session.json" ] || { echo "launcher printed: $out"; exit 1; }
+  # login, doctor, path... mean direct mode without --direct, with or without a session.
+  out=$(AIO_MESSENGER_SESSION="$tmp/session.json" zsh "$ROOT/aio-messenger" path 2>&1)
+  [ "$out" = "$tmp/session.json" ] || { echo "launcher path without --direct printed: $out"; exit 1; }
+  echo '[]' >"$tmp/session.json"
+  out=$(AIO_MESSENGER_SESSION="$tmp/session.json" AIO_MODE=matrix zsh "$ROOT/aio-messenger" path 2>&1)
+  [ "$out" = "$tmp/session.json" ] || { echo "launcher path with a session printed: $out"; exit 1; }
   rm -rf "$tmp"
 else
   echo "skipped: zsh not found"
