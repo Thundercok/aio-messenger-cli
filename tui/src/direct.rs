@@ -811,10 +811,11 @@ pub fn base64(bytes: &[u8]) -> String {
 
 /// A few words of a message, to say which one a command acted on.
 /// Messages in `msgs` (oldest first) whose text or file name holds `query`, ignoring case
-/// and Vietnamese marks, newest first, each with its count back from the newest sent
+/// and, when `query` has none, Vietnamese marks, newest first, each with its count back from the newest sent
 /// message: the `N` that `/copy N`, `/react N` and `/link` use.
 pub fn find<'a>(msgs: &'a [Message], query: &str) -> Vec<(usize, &'a Message)> {
-    let needle = crate::matrix::fold_vi(query.trim());
+    let query = query.trim();
+    let needle = query.to_lowercase();
     if needle.is_empty() {
         return Vec::new();
     }
@@ -830,7 +831,7 @@ pub fn find<'a>(msgs: &'a [Message], query: &str) -> Vec<(usize, &'a Message)> {
                 }
                 _ => return false,
             };
-            crate::matrix::fold_vi(hay).contains(&needle)
+            crate::matrix::search_form(query, hay).contains(&needle)
         })
         .map(|(i, m)| (i + 1, m))
         .collect()

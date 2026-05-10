@@ -56,7 +56,8 @@ Type a message and press Enter to send it. Commands start with `/`; `/help` list
 - `/delete [N]` (typed twice within 10 s) removes the newest (or N-th newest) message from your view only; the others keep it. Not yet tried on a real account.
 - `/o` and `/s` open or save the newest attachment of any kind (`/o 2` for the one before) to `~/Downloads/messenger`; each attachment shows its number. `/o` plays a voice message in your default player. On macOS, pictures also show a small preview (made with `sips`).
 - `/link [N]` opens the newest (or N-th newest) link in the chat; `/copy [N]` copies a message's text through the terminal (OSC 52).
-- `/find TEXT` looks through the loaded messages of the chat, ignoring case and Vietnamese marks, and shows how far back each match is, for `/copy N` or `/react 👍 N`.
+- `/find TEXT` looks through the loaded messages of the chat, ignoring case, and shows how far back each match is, for `/copy N` or `/react 👍 N`.
+- Searching (`/find`, the chat picker, `--direct NAME`, Tab after `@`) ignores Vietnamese marks you leave out: `lan` finds Lan and Lân, `lân` finds only Lân.
 - `/mute` silences the chat until you `/unmute` it; `/mute 15m`, `/mute 8h` or `/mute 1d` for a while. It changes the setting on Messenger too (not yet tried on a real account).
 - `/pin` keeps the chat at the top of the list (📌), `/unpin` undoes it; pins are saved by chat id only.
 - `/older` (or scroll up at the top) loads earlier messages; `/more` loads older chats.
