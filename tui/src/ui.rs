@@ -831,8 +831,11 @@ pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
                 let dock = if app.session.work_client {
                     format!("[WORK · zero-disk]  │  {dock}")
                 } else {
-                    // Direct mode has no bridges; its connection state is already in the status.
-                    match app.health.warning_banner().filter(|_| app.direct.is_none()) {
+                    let warn = match app.link_note() {
+                        Some(n) => Some(format!("Messenger {n}")),
+                        None => app.health.warning_banner().filter(|_| app.direct.is_none()),
+                    };
+                    match warn {
                         Some(w) => format!("⚠ {w}  │  {dock}"),
                         None => dock,
                     }
@@ -1325,7 +1328,12 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
         app.health.dot_spans()
     };
     spans.push(Span::styled("  │  ", Style::default().fg(Color::DarkGray)));
-    if !app.session.work_client && app.direct.is_none() {
+    if let Some(n) = app.link_note() {
+        spans.push(Span::styled(
+            format!("⚠ Messenger {n}  │  "),
+            Style::default().fg(Color::Yellow),
+        ));
+    } else if !app.session.work_client && app.direct.is_none() {
         if let Some(w) = app.health.warning_banner() {
             spans.push(Span::styled(
                 format!("⚠ {w}  │  "),

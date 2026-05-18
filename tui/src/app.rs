@@ -88,6 +88,8 @@ pub struct App {
     pub initial_chat: Option<String>,
     /// Direct mode: the connector has sent its chat list at least once.
     pub chats_listed: bool,
+    /// The connector reported a lost connection it is still retrying.
+    reconnecting: bool,
     pub focus: Focus,
     pub filter: String,
     pub platform_filter: PlatformFilter,
@@ -184,6 +186,7 @@ impl App {
             show_sidebar: !zen,
             initial_chat,
             chats_listed: false,
+            reconnecting: false,
             focus: if zen { Focus::Input } else { Focus::Chats },
             filter: String::new(),
             platform_filter,
@@ -297,6 +300,20 @@ impl App {
             .selected()
             .and_then(|i| vis.get(i))
             .and_then(|&ri| self.rooms.get(ri))
+    }
+
+    /// A lasting note while direct mode is not connected, kept in the footer after other
+    /// status text replaces the one that said so (the dot alone is only a color).
+    pub fn link_note(&self) -> Option<&'static str> {
+        // Not while the status line itself is about the connection.
+        if self.direct.is_none() || self.status.contains("onnect") {
+            return None;
+        }
+        match self.health.meta {
+            BridgeStatus::Offline => Some("not connected: /reconnect"),
+            BridgeStatus::Checking if self.reconnecting => Some("reconnecting…"),
+            _ => None,
+        }
     }
 
     /// Why nothing can be typed into the chat on screen, shown where the input would be so a
@@ -1390,6 +1407,7 @@ impl App {
                             BridgeStatus::Offline
                         }
                     };
+                    self.reconnecting = matches!(s, ConnectionStatus::Reconnecting { .. });
                     self.status = connection_text(&s);
                 }
                 AppEvent::ConversationsLoaded => {
@@ -2535,6 +2553,24 @@ done
         assert!(app
             .read_only_reason()
             .is_some_and(|r| r.contains("--direct login --replace")));
+        // Once other status text replaces "reconnecting", the footer still says so.
+        let status = std::mem::replace(&mut app.status, "Pinned".into());
+        app.health.meta = BridgeStatus::Connected;
+        assert_eq!(app.link_note(), None);
+        app.health.meta = BridgeStatus::Checking;
+        assert_eq!(app.link_note(), None, "starting up is not reconnecting");
+        app.reconnecting = true;
+        assert_eq!(app.link_note(), Some("reconnecting…"));
+        app.status = connection_text(&ConnectionStatus::Reconnecting {
+            attempt: 2,
+            detail: None,
+        });
+        assert_eq!(app.link_note(), None, "the status already says it");
+        app.status = "Pinned".into();
+        app.health.meta = BridgeStatus::Offline;
+        assert_eq!(app.link_note(), Some("not connected: /reconnect"));
+        app.reconnecting = false;
+        app.status = status;
         app.health.meta = health;
         app.execute_input("x".into(), false);
         assert!(app.status.starts_with("Not sent:"), "{}", app.status);
