@@ -169,7 +169,12 @@ if [[ "$mode" == direct ]]; then
   check_connector_rust
   ensure_built "$CONNECTOR_BIN" "$CONNECTOR_DIR/Cargo.toml"
   case "${1:-}" in
-    login|check|path|logout)
+    login)
+      # Build the TUI now as well, so the first start after signing in does not wait on it.
+      ensure_built "$TUI_BIN" "$ROOT/tui/Cargo.toml"
+      exec "$CONNECTOR_BIN" "$@"
+      ;;
+    check|path|logout)
       exec "$CONNECTOR_BIN" "$@"
       ;;
     doctor)
