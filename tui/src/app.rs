@@ -24,6 +24,9 @@ use crate::{
 pub const MIN_INLINE_LINES: u16 = 6;
 pub const DEFAULT_INLINE_LINES: u16 = 10;
 
+/// How long the first chat list may take before the screen says more than "Loading chats…".
+const SLOW_LOAD: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// A command that acts on a chat, typed before one is open.
 const NO_CHAT_OPEN: &str = "No chat is open yet: open one (^O) and type the command again";
 
@@ -36,7 +39,7 @@ pub const DIRECT_HELP: [&str; 11] = [
     "N counts back from the newest message: 1 is the newest, 2 the one before",
     "/find TEXT search the loaded messages · /older earlier messages · /more older chats",
     "/mute [15m|1h|8h|1d|forever] · /unmute · /pin keeps a chat at the top · /unpin",
-    "/retry resend a failed message · /reconnect · /status timings",
+    "/retry resend a failed message · /reconnect · /status connection and timings",
     "Keys: ←→ chat · ^O pick a chat · ^F dock or full screen · ^C quit (README: Keys)",
     "/lines N or /tall changes the dock height",
     "AIO_NOTIFY=1 desktop notifications · AIO_BELL=0 no bell · AIO_READ_RECEIPTS=0 (README)",
@@ -90,6 +93,8 @@ pub struct App {
     pub chats_listed: bool,
     /// The connector reported a lost connection it is still retrying.
     reconnecting: bool,
+    /// When this app started, to tell a slow first load from a stuck one.
+    started: std::time::Instant,
     pub focus: Focus,
     pub filter: String,
     pub platform_filter: PlatformFilter,
@@ -187,6 +192,7 @@ impl App {
             initial_chat,
             chats_listed: false,
             reconnecting: false,
+            started: std::time::Instant::now(),
             focus: if zen { Focus::Input } else { Focus::Chats },
             filter: String::new(),
             platform_filter,
@@ -263,6 +269,9 @@ impl App {
         match (self.direct.is_some(), self.rooms.is_empty()) {
             (true, true) if self.chats_listed => {
                 "No chats yet: a chat started in the Messenger app shows up here"
+            }
+            (true, true) if self.started.elapsed() >= SLOW_LOAD => {
+                "Still loading chats after 20 s: /status says why; --direct doctor checks sign-in"
             }
             (_, true) => "Loading chats…",
             (true, false) => "No chat matches the search",
@@ -1165,11 +1174,36 @@ impl App {
                 let d = self.direct.as_ref().expect("direct mode");
                 let state = if d.running() { "running" } else { "stopped" };
                 let report = d.metrics_report();
+                let link = match &self.health.meta {
+                    BridgeStatus::Connected => "connected",
+                    BridgeStatus::Checking if self.reconnecting => "connection lost, reconnecting",
+                    BridgeStatus::Checking => "connecting",
+                    BridgeStatus::LoggedOut(_) => "signed out (--direct login --replace)",
+                    BridgeStatus::Offline => "not connected (/reconnect)",
+                    BridgeStatus::Unconfigured => "not set up",
+                };
+                let chats = if self.chats_listed {
+                    format!("{} chats listed", self.rooms.len())
+                } else {
+                    format!(
+                        "chat list not received yet ({} s)",
+                        self.started.elapsed().as_secs()
+                    )
+                };
+                let log = direct::log_path()
+                    .map(|p| format!("connector log: {}", p.display()))
+                    .unwrap_or_default();
                 // The whole report, one figure per line: the status line cuts it off.
                 self.help = Some(
-                    std::iter::once(format!("connector {state}"))
-                        .chain(report.split(" · ").map(String::from))
-                        .collect(),
+                    [
+                        format!("connector {state}"),
+                        format!("Messenger {link} · {chats}"),
+                        log,
+                    ]
+                    .into_iter()
+                    .filter(|l| !l.is_empty())
+                    .chain(report.split(" · ").map(String::from))
+                    .collect(),
                 );
                 "Status is shown above the input; Enter closes it".into()
             }
@@ -2604,6 +2638,10 @@ done
         }
         assert_eq!(shown[0], "connector running");
         assert!(
+            shown[1].starts_with("Messenger connected · ") && shown[1].ends_with("chats listed"),
+            "{shown:?}"
+        );
+        assert!(
             shown.iter().any(|l| l.starts_with("send.ack n=1")),
             "{shown:?}"
         );
@@ -3050,6 +3088,12 @@ done
 
         let (mut app, tx) = make(None);
         assert_eq!(app.no_chat_text(), "Loading chats…");
+        let started = app.started;
+        if let Some(earlier) = started.checked_sub(SLOW_LOAD) {
+            app.started = earlier;
+            assert!(app.no_chat_text().starts_with("Still loading chats"));
+            app.started = started;
+        }
         send(&tx, list(&[]));
         app.handle_events();
         assert!(app.no_chat_text().starts_with("No chats yet"));

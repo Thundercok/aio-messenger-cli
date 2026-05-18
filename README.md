@@ -61,7 +61,7 @@ Type a message and press Enter to send it. Commands start with `/`; `/help` list
 - `/mute` silences the chat until you `/unmute` it; `/mute 15m`, `/mute 8h` or `/mute 1d` for a while. It changes the setting on Messenger too (not yet tried on a real account).
 - `/pin` keeps the chat at the top of the list (📌), `/unpin` undoes it; pins are saved by chat id only.
 - `/older` (or scroll up at the top) loads earlier messages; `/more` loads older chats.
-- `/retry` sends the last failed message again; `/reconnect` restarts a stopped connector; `/status` shows timings.
+- `/retry` sends the last failed message again; `/reconnect` restarts a stopped connector; `/status` shows the connection, the log file and timings.
 - A pasted block keeps its line breaks; ^J adds one. Alt+Enter does too where the terminal sends Alt
   (on macOS: Terminal "Use Option as Meta key", iTerm2 Option key "Esc+"); without that it is a plain Enter.
 - A mistyped command (`/unsnd`) is not sent to the chat; start a message with `//` to send text that
