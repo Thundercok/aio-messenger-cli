@@ -294,7 +294,7 @@ fn no_screen(
     ))
 }
 
-fn find_chrome() -> Result<PathBuf> {
+pub fn find_chrome() -> Result<PathBuf> {
     pick_chrome(
         std::env::var_os("AIO_CHROME"),
         std::env::var_os("PATH").unwrap_or_default(),

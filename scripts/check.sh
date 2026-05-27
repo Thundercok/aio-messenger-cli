@@ -30,6 +30,10 @@ if command -v zsh >/dev/null 2>&1; then
   : >"$tmp/connector.log"
   AIO_MESSENGER_SESSION="$tmp/session.json" AIO_CONNECTOR_LOG="$tmp/connector.log" \
     zsh "$ROOT/aio-messenger" --direct doctor 2>/dev/null | grep -q '^result:    not signed in yet'
+  # doctor names the browser login would open.
+  mkdir "$tmp/bin" && printf '#!/bin/sh\n' >"$tmp/bin/chromium" && chmod +x "$tmp/bin/chromium"
+  PATH="$tmp/bin:$PATH" AIO_MESSENGER_SESSION="$tmp/session.json" AIO_CONNECTOR_LOG="$tmp/connector.log" \
+    zsh "$ROOT/aio-messenger" --direct doctor 2>/dev/null | grep -q "^browser:   $tmp/bin/chromium (for login)"
   # Once built, starting prints nothing of cargo's (it would sit above the docked TUI).
   out=$(AIO_MESSENGER_SESSION="$tmp/session.json" zsh "$ROOT/aio-messenger" --direct path 2>&1)
   [ "$out" = "$tmp/session.json" ] || { echo "launcher printed: $out"; exit 1; }
