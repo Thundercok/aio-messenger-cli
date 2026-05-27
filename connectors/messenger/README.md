@@ -35,8 +35,8 @@ Rust 1.100 (`rust-toolchain.toml`). The protocol crate is fetched with git:
 CARGO_NET_GIT_FETCH_WITH_CLI=true cargo build --release
 ```
 
-`./aio-messenger --direct` builds it the first time if the binary is missing. After pulling
-changes, rebuild by hand: the launcher does not rebuild an existing binary.
+`./aio-messenger --direct` (and `login`, `doctor`, …) runs this build every time, so after
+pulling changes the next start picks them up; a build with nothing to do takes a moment.
 
 ## Sign in
 
@@ -70,10 +70,9 @@ It never asks for a password or for cookies in the terminal, and takes no secret
 
 ## What works, and what does not
 
-Checked only offline (unit tests on hand-built protocol rows, a fake connector, and the
-binary without a session). **No real Messenger sign-in or gateway connection has been made
-with this code**: the environment it was written in has no Messenger account and its proxy
-blocks WebSocket upgrades.
+Sign-in, the conversation list and group names were confirmed on a real account. Everything
+else in this table, history and sending included, was checked only offline (unit tests on
+hand-built protocol rows, a fake connector, and the binary without a session).
 
 | Feature | Group chats | 1:1 chats (end-to-end encrypted) |
 |---|---|---|
@@ -82,8 +81,10 @@ blocks WebSocket upgrades.
 | History | Yes, in pages (`/older` in the TUI) | **No**: the gateway returns none |
 | Live messages | Yes, on one long-lived gateway connection | **No** |
 | Send text | Yes, confirmed when the echo arrives (15 s timeout) | **No**: refused before sending |
-| Attachments, reactions, read receipts, typing | Not implemented | Not implemented |
-| Media download | Not implemented (shown as `[image: …, not loaded]`) | |
+| Reactions, replies, edits, unsend, delete for me, mute, @mentions | Sent and shown; sending not yet tried | **No** |
+| Read receipts, "is typing", seen by | Yes; not yet tried | **No** |
+| Received attachments | Open or save by link (`/o`, `/s`); stickers as pictures; not yet tried | **No** |
+| Sending attachments, your own typing state | Not implemented | Not implemented |
 
 End-to-end encryption is the main limit. Since Meta moved 1:1 chats to end-to-end encryption,
 the web gateway this connector uses silently drops plaintext sends to them and returns no
@@ -112,4 +113,7 @@ may be challenged or limited by Meta.
 - "Messenger wants a security check confirmed": open messenger.com in your usual browser,
   finish the check there, then start AIO again.
 - "… is readable by other users": run the `chmod 600` the message gives.
-- In the TUI, `/status` shows whether the connector runs and the measured timings.
+- `./aio-messenger --direct doctor` reports the toolchain, the browser for `login`, the
+  session, a sign-in check and the log's last errors, without secrets.
+- In the TUI, `/status` shows the connection state, whether the chat list arrived, the log
+  file and the measured timings.
