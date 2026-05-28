@@ -40,7 +40,7 @@ pub const DIRECT_HELP: [&str; 11] = [
     "/find TEXT search the loaded messages · /older earlier messages · /more older chats",
     "/mute [15m|1h|8h|1d|forever] · /unmute · /pin keeps a chat at the top · /unpin",
     "/retry resend a failed message · /reconnect · /status connection and timings",
-    "Keys: ←→ chat · ^O pick a chat · ^F dock or full screen · ^C quit (README: Keys)",
+    "Keys: ←→ chat · ^U next unread (docked) · ^O pick a chat · PgUp/PgDn scroll · ^F dock or full screen · ^C quit",
     "/lines N or /tall changes the dock height",
     "AIO_NOTIFY=1 desktop notifications · AIO_BELL=0 no bell · AIO_READ_RECEIPTS=0 (README)",
 ];
