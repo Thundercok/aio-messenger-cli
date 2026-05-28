@@ -1079,8 +1079,15 @@ impl App {
                         Ok(m) => match &m.content {
                             crate::aio_core::MessageContent::Text(t) if t.len() <= 64 * 1024 => {
                                 let what = direct::preview(m);
+                                // Terminal.app ignores OSC 52, so the system clipboard tool goes
+                                // first where there is one on this machine.
+                                let local = copy_locally(t);
                                 self.clipboard = Some(t.clone());
-                                format!("Copied {what} (through the terminal; some terminals ask first or do not allow it)")
+                                if local {
+                                    format!("Copied {what}")
+                                } else {
+                                    format!("Copied {what} (through the terminal; some terminals ask first or do not allow it)")
+                                }
                             }
                             crate::aio_core::MessageContent::Text(_) => {
                                 "Too long for the terminal clipboard".into()
@@ -1895,6 +1902,52 @@ fn open_path(path: &std::path::Path) {
         .spawn();
 }
 
+/// The clipboard program of the machine the user sits at, if this runs on it: pbcopy on
+/// macOS, wl-copy or xclip on a Linux desktop, nothing over SSH (it would fill the server's).
+fn clipboard_command(
+    macos: bool,
+    ssh: bool,
+    wayland: bool,
+    x11: bool,
+) -> Option<(&'static str, &'static [&'static str])> {
+    match () {
+        _ if ssh => None,
+        _ if macos => Some(("pbcopy", &[])),
+        _ if wayland => Some(("wl-copy", &[])),
+        _ if x11 => Some(("xclip", &["-selection", "clipboard"])),
+        _ => None,
+    }
+}
+
+/// Puts `text` on the system clipboard; false when there is no clipboard program here or it
+/// failed (OSC 52 through the terminal is then the only way).
+fn copy_locally(text: &str) -> bool {
+    use std::io::Write;
+    let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
+    let Some((prog, args)) = clipboard_command(
+        cfg!(target_os = "macos"),
+        set("SSH_CONNECTION") || set("SSH_TTY"),
+        set("WAYLAND_DISPLAY"),
+        set("DISPLAY"),
+    ) else {
+        return false;
+    };
+    let Ok(mut child) = std::process::Command::new(prog)
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let wrote = child
+        .stdin
+        .take()
+        .is_some_and(|mut i| i.write_all(text.as_bytes()).is_ok());
+    child.wait().is_ok_and(|s| s.success()) && wrote
+}
+
 fn connection_text(s: &ConnectionStatus) -> String {
     match s {
         ConnectionStatus::Disconnected => "Messenger: disconnected".into(),
@@ -2462,6 +2515,28 @@ done
     }
 
     #[cfg(unix)]
+    #[test]
+    fn copy_uses_the_local_clipboard_only_on_the_users_own_machine() {
+        assert_eq!(
+            clipboard_command(true, false, false, false).unwrap().0,
+            "pbcopy"
+        );
+        assert_eq!(
+            clipboard_command(false, false, true, true).unwrap().0,
+            "wl-copy"
+        );
+        assert_eq!(
+            clipboard_command(false, false, false, true).unwrap().0,
+            "xclip"
+        );
+        assert_eq!(
+            clipboard_command(true, true, false, false),
+            None,
+            "over SSH"
+        );
+        assert_eq!(clipboard_command(false, false, false, false), None);
+    }
+
     #[test]
     fn direct_mode_against_a_fake_connector() {
         use crate::connector::ConnectorHost;
