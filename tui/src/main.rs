@@ -49,6 +49,10 @@ fn run() -> io::Result<()> {
         }
     };
 
+    if opts.show_version {
+        println!("messenger-tui {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     if opts.show_help {
         print!("{}", usage_text());
         return Ok(());

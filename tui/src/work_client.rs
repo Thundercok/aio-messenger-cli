@@ -133,6 +133,7 @@ pub struct CliOptions {
     pub allow_remote_https: bool,
     pub initial_chat: Option<String>,
     pub show_help: bool,
+    pub show_version: bool,
     /// Talk to Messenger through the local connector process, with no Matrix at all.
     pub direct: bool,
 }
@@ -154,6 +155,7 @@ pub fn usage_text() -> &'static str {
         "  -l, --lines <N>                Inline dock height in lines (6-24, default 10)\n",
         "  -p, --platform <NAME>          Initial platform filter (all|messenger|imessage|zalo)\n",
         "  -h, --help                     Show this help\n",
+        "  -V, --version                  Print the version (for bug reports)\n",
         "\n",
         "Matrix mode only:\n",
         "  -w, --work-client, --memory-only\n",
@@ -219,6 +221,7 @@ where
     let mut logout_on_exit = false;
     let mut allow_remote_https = false;
     let mut show_help = false;
+    let mut show_version = false;
     let mut direct = false;
     let mut query_parts: Vec<String> = Vec::new();
 
@@ -239,6 +242,7 @@ where
 
         match arg.as_str() {
             "--help" | "-h" => show_help = true,
+            "--version" | "-V" => show_version = true,
             "--work-client" | "--memory-only" | "-w" => work_client = true,
             "--sidebar" | "-s" | "--full" => sidebar_override = Some(true),
             "--zen" | "-z" | "--inline" => sidebar_override = Some(false),
@@ -307,7 +311,7 @@ where
                 .into(),
         );
     }
-    if !show_help && !direct {
+    if !show_help && !show_version && !direct {
         homeserver = validate_homeserver_url(&homeserver, work_client, allow_remote_https)?;
     }
 
@@ -332,6 +336,7 @@ where
         allow_remote_https,
         initial_chat,
         show_help,
+        show_version,
         direct,
     })
 }
@@ -1041,6 +1046,13 @@ mod tests {
 
     #[test]
     fn cli_direct_flag() {
+        let v = parse_cli_args(["--version"], Some("not a url"), None, None).unwrap();
+        assert!(v.show_version, "needs no valid homeserver");
+        assert!(
+            parse_cli_args(["-V"], None, None, None)
+                .unwrap()
+                .show_version
+        );
         let o = parse_cli_args(["--direct", "team"], None, None, None).unwrap();
         assert!(o.direct && !o.work_client);
         assert_eq!(o.initial_chat.as_deref(), Some("team"));
