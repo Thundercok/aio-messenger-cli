@@ -61,6 +61,14 @@ direct_doctor() {
   # The connector's own pinned toolchain, which may differ from the default one.
   echo "rustc:     $( (cd "$CONNECTOR_DIR" && rustc --version) 2>/dev/null || echo 'not found') (for the connector)"
   echo "rustup:    $(command -v rustup >/dev/null 2>&1 && echo yes || echo no)"
+  # macOS has a cc stub even without the command line tools; xcode-select says if they exist.
+  local cc_ok=no
+  if [[ "$OSTYPE" == darwin* ]]; then
+    xcode-select -p >/dev/null 2>&1 && cc_ok=yes
+  else
+    command -v cc >/dev/null 2>&1 && cc_ok=yes
+  fi
+  echo "cc:        $([[ $cc_ok == yes ]] && echo yes || echo 'not found (README, Install: a C compiler)')"
   echo "connector: $bin ($("$bin" --version 2>/dev/null || echo 'not runnable'))"
   sf=$(session_file)
   if ! "$bin" --version >/dev/null 2>&1; then
