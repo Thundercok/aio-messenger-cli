@@ -746,7 +746,7 @@ pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
                     if let Some(events) = app.messages.get(rid) {
                         if events.is_empty() {
                             f.render_widget(
-                                Paragraph::new("No messages")
+                                Paragraph::new(app.empty_chat_text(rid))
                                     .style(Style::default().fg(Color::DarkGray)),
                                 msg_area,
                             );
@@ -1186,6 +1186,13 @@ fn draw_messages(f: &mut Frame, app: &App, area: Rect) {
         f.render_widget(p, inner);
         return;
     };
+
+    if events.is_empty() {
+        let p =
+            Paragraph::new(app.empty_chat_text(rid)).style(Style::default().fg(Color::DarkGray));
+        f.render_widget(p, inner);
+        return;
+    }
 
     let mut lines = build_message_lines(events, &app.thumbs, &app.member_names, &app.session);
     lines.extend(typing_line(app));

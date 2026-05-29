@@ -264,6 +264,21 @@ impl App {
         app
     }
 
+    /// What the message area says when the open chat shows no message: still loading, or
+    /// really empty.
+    pub fn empty_chat_text(&self, rid: &str) -> &'static str {
+        let id = ConversationId(rid.to_string());
+        if self
+            .direct
+            .as_ref()
+            .is_some_and(|d| d.history_on_its_way(&id))
+        {
+            "Loading messages…"
+        } else {
+            "No messages"
+        }
+    }
+
     /// What the message area says when no chat is shown.
     pub fn no_chat_text(&self) -> &'static str {
         match (self.direct.is_some(), self.rooms.is_empty()) {
@@ -2648,6 +2663,10 @@ done
         assert_eq!(app.read_only_reason(), None);
         // Switching to the encrypted chat: read-only, and sending is refused locally.
         app.select_index(1);
+        assert_eq!(app.empty_chat_text("111"), "Loading messages…");
+        wait(&mut app, "the encrypted chat's history", &|a| {
+            a.empty_chat_text("111") == "No messages"
+        });
         assert!(
             app.status.contains("End-to-end encrypted"),
             "{}",
@@ -2708,7 +2727,8 @@ done
         assert!(app.status.contains("No media"), "{}", app.status);
         app.execute_input("/status".into(), false);
         let shown = app.help.clone().unwrap_or_default();
-        for metric in ["send.ack n=1", "startup.first_list n=1", "ui.incoming n=1"] {
+        // Two "ok" replies came in: one for "chào", one for "/shrug".
+        for metric in ["send.ack n=1", "startup.first_list n=1", "ui.incoming n=2"] {
             assert!(shown.iter().any(|l| l.starts_with(metric)), "{shown:?}");
         }
         assert_eq!(shown[0], "connector running");

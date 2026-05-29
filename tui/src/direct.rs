@@ -490,6 +490,11 @@ impl Direct {
         }
     }
 
+    /// Whether the first page of `id`'s history was asked for and has not come yet.
+    pub fn history_on_its_way(&self, id: &ConversationId) -> bool {
+        matches!(&self.switching, Some((sid, _, true)) if sid == id)
+    }
+
     /// Records the switch latency once the opened conversation's messages are in the view.
     pub fn switch_shown(&mut self, id: &ConversationId) {
         let done = match &self.switching {
