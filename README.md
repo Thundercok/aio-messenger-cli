@@ -78,6 +78,9 @@ Type a message and press Enter to send it. Commands start with `/`; `/help` list
   scroll, End back to the newest, ^F full screen, ^D or ^C quit.
 - Full screen: ↑↓ or j/k chats, `/` search, ^B hide the chat list, Enter or Tab (or any other letter) to the input,
   Esc back to the list, ^U/^D or PgUp/PgDn scroll, ^F dock again, ^C (or q in the list) quit.
+- To start full screen, run `./aio-messenger --direct -s`; `-l 16` starts with a taller dock
+  (6 to 24 lines). Inside the app, `/lines 16`, `/tall` and `/short` change the dock height until
+  you quit.
 - With text typed, ^C clears it instead of quitting, and ^D does not quit. Text you have not sent
   stays with its chat when you switch, until you quit.
 

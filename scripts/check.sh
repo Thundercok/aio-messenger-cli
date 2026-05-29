@@ -25,6 +25,7 @@ if command -v zsh >/dev/null 2>&1; then
   zsh -n "$ROOT/aio-messenger"
   # --help works on a fresh machine: no setup, no build.
   HOME=$(mktemp -d) zsh "$ROOT/aio-messenger" --help | grep -q '^usage:'
+  HOME=$(mktemp -d) zsh "$ROOT/aio-messenger" --help | grep -q -- "--direct -s \[CHAT\]"
   HOME=$(mktemp -d) zsh "$ROOT/aio-messenger" --version | grep -q '^aio-messenger '
   # doctor reaches its verdict with no session and an empty log (builds the release connector).
   tmp=$(mktemp -d)
