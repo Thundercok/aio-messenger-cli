@@ -26,6 +26,10 @@ if command -v zsh >/dev/null 2>&1; then
   # --help works on a fresh machine: no setup, no build.
   HOME=$(mktemp -d) zsh "$ROOT/aio-messenger" --help | grep -q '^usage:'
   HOME=$(mktemp -d) zsh "$ROOT/aio-messenger" --help | grep -q -- "--direct -s \[CHAT\]"
+  # Linked onto PATH, it finds its folder and its hints name the link.
+  linkdir=$(mktemp -d); ln -s "$ROOT/aio-messenger" "$linkdir/aio"
+  (cd / && HOME=$(mktemp -d) PATH="$linkdir:$PATH" aio --help | grep -q '^usage: aio ')
+  (cd / && HOME=$(mktemp -d) PATH="$linkdir:$PATH" aio --version | grep -q '^aio-messenger ')
   HOME=$(mktemp -d) zsh "$ROOT/aio-messenger" --version | grep -q '^aio-messenger '
   # doctor reaches its verdict with no session and an empty log (builds the release connector).
   tmp=$(mktemp -d)
