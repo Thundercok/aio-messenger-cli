@@ -69,6 +69,8 @@ Type a message and press Enter to send it. Commands start with `/`; `/help` list
 - `/retry` sends the last failed message again; `/reconnect` restarts a stopped connector; `/status` shows the connection, the log file and timings.
 - A pasted block keeps its line breaks; ^J adds one. Alt+Enter does too where the terminal sends Alt
   (on macOS: Terminal "Use Option as Meta key", iTerm2 Option key "Esc+"); without that it is a plain Enter.
+- Quitting right after sending waits up to 3 s for Messenger to confirm, then names any message
+  that was not confirmed or was marked "not sent" (unsent text is not kept after quitting).
 - A mistyped command (`/unsnd`) is not sent to the chat; start a message with `//` to send text that
   begins with `/`.
 - Sending is paced: a 6th message within 5 seconds, or a 31st within a minute, fails with "sending too
