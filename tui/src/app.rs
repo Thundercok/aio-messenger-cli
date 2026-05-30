@@ -993,7 +993,7 @@ impl App {
         self.status = match cmd {
             // Never echo what follows /login: it may be a cookie someone pasted.
             "/login" => "Direct mode signs in outside the chat: quit, run \
-                         `aio-messenger --direct login --replace`, then start again"
+                         `./aio-messenger --direct login --replace`, then start again"
                 .into(),
             "/o" | "/open" | "/img" | "/s" | "/save" => {
                 let open = matches!(cmd, "/o" | "/open" | "/img");
@@ -2020,7 +2020,7 @@ fn connection_text(s: &ConnectionStatus) -> String {
             detail: Some(why),
         } => format!("Messenger connection lost ({why}), reconnecting (attempt {attempt})…"),
         ConnectionStatus::AuthExpired => "Messenger needs you to sign in: quit, run \
-                                          `aio-messenger --direct login --replace`, then \
+                                          `./aio-messenger --direct login --replace`, then \
                                           start again"
             .into(),
         ConnectionStatus::Failed(why) => format!("Messenger: {why}"),

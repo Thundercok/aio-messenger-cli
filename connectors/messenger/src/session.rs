@@ -36,7 +36,7 @@ impl std::fmt::Display for SessionError {
         match self {
             Self::Missing(p) => write!(
                 f,
-                "no saved session at {}: sign in with aio-messenger --direct login",
+                "no saved session at {}: sign in with ./aio-messenger --direct login",
                 p.display()
             ),
             Self::Exposed { path, mode } => write!(
@@ -48,12 +48,12 @@ impl std::fmt::Display for SessionError {
             Self::Unreadable(e) => write!(
                 f,
                 "the saved session cannot be read ({e}): sign in again with \
-                 aio-messenger --direct login --replace"
+                 ./aio-messenger --direct login --replace"
             ),
             Self::NotSignedIn => write!(
                 f,
                 "the saved cookies hold no signed-in account: sign in again with \
-                 aio-messenger --direct login --replace"
+                 ./aio-messenger --direct login --replace"
             ),
             Self::WouldReplace { path, same_account } => write!(
                 f,
@@ -247,7 +247,7 @@ mod tests {
         assert!(matches!(load(&path), Err(SessionError::Missing(_))));
         let said = load(&path).err().map(|e| e.to_string()).unwrap_or_default();
         assert!(
-            said.ends_with("sign in with aio-messenger --direct login"),
+            said.ends_with("sign in with ./aio-messenger --direct login"),
             "{said}"
         );
 
@@ -273,7 +273,7 @@ mod tests {
         assert!(!err.contains("secret-value"));
         assert!(
             err.starts_with("the saved session cannot be read (not a cookie list at line 1)")
-                && err.ends_with("aio-messenger --direct login --replace"),
+                && err.ends_with("./aio-messenger --direct login --replace"),
             "{err}"
         );
         fs::remove_dir_all(dir).unwrap();
