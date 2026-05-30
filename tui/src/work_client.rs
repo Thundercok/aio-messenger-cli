@@ -185,7 +185,13 @@ fn parse_lines_arg(raw: &str) -> Result<u16, String> {
     let val: u16 = raw
         .parse()
         .map_err(|_| format!("invalid --lines value: {raw:?} (expected integer)"))?;
-    Ok(val.clamp(MIN_INLINE_LINES, MAX_INLINE_LINES))
+    if !(MIN_INLINE_LINES..=MAX_INLINE_LINES).contains(&val) {
+        return Err(format!(
+            "--lines {val}: the dock is {MIN_INLINE_LINES} to {MAX_INLINE_LINES} lines \
+             (-s starts full screen)"
+        ));
+    }
+    Ok(val)
 }
 
 fn parse_platform_arg(raw: &str) -> Result<PlatformFilter, String> {
@@ -965,6 +971,12 @@ mod tests {
         assert!(!inline_opts.sidebar);
         assert_eq!(inline_opts.inline_lines, 14);
         assert_eq!(inline_opts.platform_filter, PlatformFilter::Zalo);
+        // Out of range is said, not quietly changed to the nearest height.
+        let err = parse_cli_args(["--direct", "-l", "50"], None, None, None).unwrap_err();
+        assert!(err.contains("6 to 24 lines"), "{err}");
+        assert!(parse_cli_args(["--direct", "--lines=3"], None, None, None).is_err());
+        let ok = parse_cli_args(["--direct", "-l", "24"], None, None, None).unwrap();
+        assert_eq!(ok.inline_lines, 24);
     }
 
     #[test]
