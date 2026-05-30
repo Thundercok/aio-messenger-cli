@@ -67,6 +67,16 @@ fn signed_in_text(account: &str, path: &Path) -> String {
     )
 }
 
+/// `login` with a session already saved: nothing is wrong, so say what to run instead.
+pub fn already_signed_in_text(path: &Path) -> String {
+    format!(
+        "Already signed in: a session is saved at {}.\n\
+         Start chatting: ./aio-messenger --direct · test it: ./aio-messenger --direct check\n\
+         Signed out by Meta? Sign in again over it: ./aio-messenger --direct login --replace",
+        path.display()
+    )
+}
+
 /// Why `login` gave up waiting, and how to get more time.
 fn timed_out_text(last: Option<&str>, secs: u64) -> String {
     let why = match last {
@@ -371,6 +381,12 @@ mod tests {
         let ok = signed_in_text("100", Path::new("/s.json"));
         assert!(ok.contains("account 100") && ok.contains("/s.json"), "{ok}");
         assert!(ok.ends_with("./aio-messenger --direct"), "{ok}");
+        let again = already_signed_in_text(Path::new("/s.json"));
+        assert!(
+            again.starts_with("Already signed in") && again.contains("/s.json"),
+            "{again}"
+        );
+        assert!(again.ends_with("login --replace"), "{again}");
         let slow = timed_out_text(None, 300);
         assert!(slow.starts_with("timed out after 300 s"), "{slow}");
         assert!(slow.contains("AIO_LOGIN_TIMEOUT=600"), "{slow}");

@@ -62,6 +62,10 @@ async fn real_main() -> i32 {
     };
     match command.as_deref() {
         Some("run") => run::run(&path).await,
+        Some("login") if path.exists() && !replace => {
+            println!("{}", login::already_signed_in_text(&path));
+            0
+        }
         Some("login") => match login::run(&path, replace).await {
             Ok(()) => 0,
             Err(e) => {
