@@ -1,6 +1,7 @@
 //! `login`: the user signs in to messenger.com in a Chrome window this command opens, by
-//! hand (password, 2FA, checkpoints: all theirs). Once the browser holds a signed-in session
-//! (`c_user` and `xs` cookies), the cookies are read over the DevTools protocol and saved.
+//! hand (password, 2FA, checkpoints: all theirs). Once the browser holds a signed-in
+//! messenger.com session (`c_user` and `xs` for messenger.com, not only facebook.com) and
+//! messenger.com itself serves the signed-in page for those cookies, they are saved.
 //!
 //! Adapted from Beirun/messenger-cli `src/login.rs` (AGPL-3.0-only). Differences: no flag
 //! that hides automation from the site; the session goes through `session::save_login`
@@ -19,6 +20,7 @@ use serde_json::{Value, json};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
 
 use crate::session;
+use crate::web::{PageState, Web};
 
 type Ws = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
@@ -88,19 +90,41 @@ async fn capture(profile: &Path) -> Result<Jar> {
 
 async fn poll(ws: &mut Ws) -> Result<Jar> {
     let deadline = Instant::now() + timeout();
+    let web = Web::new()?;
     let mut id = 0u64;
+    let mut last: Option<String> = None;
     loop {
         let cookies = get_cookies(ws, &mut id)
             .await
             .context("the browser closed before sign-in finished")?;
         if signed_in(&cookies) {
-            return to_jar(&cookies);
+            let jar = to_jar(&cookies)?;
+            // The cookies alone do not prove messenger.com accepts them: confirm with the
+            // same request `run` starts with before anything is saved.
+            let verdict = match web.home(&jar).await {
+                Ok((state, config)) if accepted(state, config.is_some()) => return Ok(jar),
+                Ok((state, _)) => format!("messenger.com answered {state:?}"),
+                Err(e) => format!("{e}"),
+            };
+            if last.as_deref() != Some(verdict.as_str()) {
+                eprintln!("Cookies found, but not accepted yet ({verdict}); still waiting.");
+                last = Some(verdict);
+            }
         }
         if Instant::now() >= deadline {
-            bail!("timed out waiting for sign-in");
+            match last {
+                Some(v) => bail!("timed out: messenger.com never accepted the session ({v})"),
+                None => bail!("timed out waiting for sign-in"),
+            }
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
+}
+
+/// What `run` would go on with: the signed-in page, or an unrecognised page that still
+/// carries the client config.
+fn accepted(state: PageState, has_config: bool) -> bool {
+    state == PageState::Active || (state == PageState::Unknown && has_config)
 }
 
 fn wait_for_devtools(port_file: &Path) -> Result<(u16, String)> {
@@ -174,11 +198,18 @@ fn is_meta(domain: &str) -> bool {
         .any(|m| d == *m || d.ends_with(&format!(".{m}")))
 }
 
+/// Cookies the connector sends to www.messenger.com. A Facebook sign-in sets `c_user` and
+/// `xs` on facebook.com first; messenger.com only sets its own after the redirect back.
+fn is_messenger(domain: &str) -> bool {
+    let d = domain.trim_start_matches('.');
+    d == "messenger.com" || d == "www.messenger.com"
+}
+
 fn signed_in(cookies: &[Value]) -> bool {
     let has = |name: &str| {
         cookies.iter().any(|c| {
             c.get("name").and_then(Value::as_str) == Some(name)
-                && c.get("domain").and_then(Value::as_str).is_some_and(is_meta)
+                && c.get("domain").and_then(Value::as_str).is_some_and(is_messenger)
                 && c.get("value").and_then(Value::as_str).is_some_and(|v| !v.is_empty())
         })
     };
@@ -260,12 +291,27 @@ mod tests {
     }
 
     #[test]
-    fn signed_in_needs_both_meta_cookies() {
-        let both = vec![c("c_user", "100", ".facebook.com"), c("xs", "s", ".facebook.com")];
+    fn signed_in_needs_both_messenger_cookies() {
+        let both = vec![c("c_user", "100", ".messenger.com"), c("xs", "s", ".messenger.com")];
         assert!(signed_in(&both));
         assert!(!signed_in(&both[..1]));
-        let elsewhere = vec![c("c_user", "100", ".evilfacebook.com"), c("xs", "s", ".facebook.com")];
+        // A Facebook sign-in mid-redirect: the session messenger.com needs is not there yet.
+        let facebook = vec![c("c_user", "100", ".facebook.com"), c("xs", "s", ".facebook.com")];
+        assert!(!signed_in(&facebook));
+        let mixed = vec![c("c_user", "100", ".facebook.com"), c("xs", "s", ".messenger.com")];
+        assert!(!signed_in(&mixed));
+        let elsewhere = vec![c("c_user", "100", ".evilmessenger.com"), c("xs", "s", ".messenger.com")];
         assert!(!signed_in(&elsewhere));
+    }
+
+    #[test]
+    fn only_a_usable_page_is_accepted() {
+        assert!(accepted(PageState::Active, false));
+        assert!(accepted(PageState::Unknown, true));
+        assert!(!accepted(PageState::Unknown, false));
+        assert!(!accepted(PageState::LoginRequired, true));
+        assert!(!accepted(PageState::Checkpoint, true));
+        assert!(!accepted(PageState::Blocked, true));
     }
 
     #[test]
