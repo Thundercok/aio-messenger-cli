@@ -2466,6 +2466,15 @@ fn main() -> io::Result<()> {
         Some(query_parts.join(" "))
     };
 
+    // A panic would otherwise leave the shell in raw mode (and maybe on the
+    // alternate screen): put the terminal back before the message prints.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = execute!(io::stdout(), DisableBracketedPaste, LeaveAlternateScreen);
+        let _ = disable_raw_mode();
+        default_hook(info);
+    }));
+
     let token = load_token()?;
     let mut app = App::new(token, !sidebar, initial_chat);
     let mut fullscreen = sidebar;
