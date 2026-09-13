@@ -1,0 +1,853 @@
+use ratatui::{text::Line, widgets::ListState};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{
+        mpsc::{self, Receiver, Sender},
+        Arc,
+    },
+};
+
+use crate::{
+    bridges::{spawn_health_check, spawn_health_check_once, spawn_login},
+    matrix::{
+        as_file_path, clipboard_image, fold_vi, frecency_score, load_frecency, now_ms,
+        save_frecency, spawn_fetch_media, spawn_fetch_thumb, spawn_load_messages,
+        spawn_load_rooms, spawn_send_file, spawn_send_message, spawn_sync_loop, FrecencyEntry,
+        MsgEvent, Room, UiEvent,
+    },
+    platform::{BridgeHealth, PlatformFilter},
+    work_client::{
+        wipe_string, SessionContext, WORK_CLIENT_DISK_ERR, WORK_CLIENT_LOGIN_ERR,
+    },
+};
+
+pub const MIN_INLINE_LINES: u16 = 6;
+pub const DEFAULT_INLINE_LINES: u16 = 10;
+pub const MAX_INLINE_LINES: u16 = 24;
+
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub enum Focus {
+    Chats,
+    Search,
+    Input,
+}
+
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub enum UiExit {
+    Quit,
+    SwitchMode,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum CommandAction {
+    None,
+    Quit,
+    SwitchMode,
+    OpenPicker,
+    ResizeInline(u16),
+}
+
+pub struct App {
+    pub session: Arc<SessionContext>,
+    pub tx: Sender<UiEvent>,
+    pub rx: Receiver<UiEvent>,
+    pub rooms: Vec<Room>,
+    pub list_state: ListState,
+    pub current_room: Option<String>,
+    pub messages: HashMap<String, Vec<MsgEvent>>,
+    pub member_names: HashMap<String, String>,
+    pub thumbs: HashMap<String, Vec<Line<'static>>>,
+    pub thumb_pending: HashSet<String>,
+    pub unread: HashMap<String, usize>,
+    pub frecency: HashMap<String, FrecencyEntry>,
+    pub show_sidebar: bool,
+    pub initial_chat: Option<String>,
+    pub focus: Focus,
+    pub filter: String,
+    pub platform_filter: PlatformFilter,
+    /// True while the input box is collecting Messenger login cookies (masked).
+    pub login_mode: bool,
+    pub health: BridgeHealth,
+    pub inline_lines: u16,
+    pub input: String,
+    pub cursor_byte: usize,
+    pub scroll_from_bottom: u16,
+    pub status: String,
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        if self.session.work_client {
+            wipe_string(&mut self.input);
+            wipe_string(&mut self.filter);
+            wipe_string(&mut self.status);
+            for events in self.messages.values_mut() {
+                for ev in events.iter_mut() {
+                    wipe_string(&mut ev.sender);
+                    wipe_string(&mut ev.body);
+                    if let Some(u) = ev.url.as_mut() {
+                        wipe_string(u);
+                    }
+                }
+            }
+            for r in self.rooms.iter_mut() {
+                wipe_string(&mut r.id);
+                wipe_string(&mut r.name);
+            }
+            for name in self.member_names.values_mut() {
+                wipe_string(name);
+            }
+            self.messages.clear();
+            self.rooms.clear();
+            self.member_names.clear();
+            self.thumbs.clear();
+            self.frecency.clear();
+        }
+    }
+}
+
+impl App {
+    pub fn new_without_threads(
+        session: Arc<SessionContext>,
+        zen: bool,
+        initial_chat: Option<String>,
+        platform_filter: PlatformFilter,
+        inline_lines: u16,
+    ) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let frecency = if session.allow_disk_persistence() {
+            load_frecency()
+        } else {
+            HashMap::new()
+        };
+        Self {
+            session,
+            tx,
+            rx,
+            rooms: Vec::new(),
+            list_state: ListState::default(),
+            current_room: None,
+            messages: HashMap::new(),
+            member_names: HashMap::new(),
+            thumbs: HashMap::new(),
+            thumb_pending: HashSet::new(),
+            unread: HashMap::new(),
+            frecency,
+            show_sidebar: !zen,
+            initial_chat,
+            focus: if zen { Focus::Input } else { Focus::Chats },
+            filter: String::new(),
+            platform_filter,
+            login_mode: false,
+            health: BridgeHealth::default(),
+            inline_lines: inline_lines.clamp(MIN_INLINE_LINES, MAX_INLINE_LINES),
+            input: String::new(),
+            cursor_byte: 0,
+            scroll_from_bottom: 0,
+            status: "Loading chats…".into(),
+        }
+    }
+
+    pub fn new(
+        session: Arc<SessionContext>,
+        zen: bool,
+        initial_chat: Option<String>,
+        platform_filter: PlatformFilter,
+        inline_lines: u16,
+    ) -> Self {
+        let app = Self::new_without_threads(
+            session,
+            zen,
+            initial_chat,
+            platform_filter,
+            inline_lines,
+        );
+        spawn_load_rooms(Arc::clone(&app.session), app.tx.clone());
+        spawn_sync_loop(Arc::clone(&app.session), app.tx.clone());
+        if app.session.allow_bridge_probes() {
+            spawn_health_check(Arc::clone(&app.session), app.tx.clone());
+        }
+        app
+    }
+
+    pub fn visible_indices(&self) -> Vec<usize> {
+        if self.filter.is_empty() {
+            return (0..self.rooms.len())
+                .filter(|&i| self.platform_filter.matches(self.rooms[i].source))
+                .collect();
+        }
+        let q = fold_vi(&self.filter);
+        let mut prefix = Vec::new();
+        let mut substr = Vec::new();
+        for (i, r) in self.rooms.iter().enumerate() {
+            if !self.platform_filter.matches(r.source) {
+                continue;
+            }
+            let name = fold_vi(&r.name);
+            if name.starts_with(&q) {
+                prefix.push(i);
+            } else if name.contains(&q) {
+                substr.push(i);
+            }
+        }
+        prefix.extend(substr);
+        prefix
+    }
+
+    pub fn selected_room(&self) -> Option<&Room> {
+        let vis = self.visible_indices();
+        self.list_state
+            .selected()
+            .and_then(|i| vis.get(i))
+            .and_then(|&ri| self.rooms.get(ri))
+    }
+
+    pub fn select_index(&mut self, idx: usize) {
+        let vis = self.visible_indices();
+        if vis.is_empty() {
+            self.list_state.select(None);
+            self.current_room = None;
+            return;
+        }
+        let idx = idx.min(vis.len() - 1);
+        self.list_state.select(Some(idx));
+        let rid = self.rooms[vis[idx]].id.clone();
+        self.current_room = Some(rid.clone());
+        self.scroll_from_bottom = 0;
+        spawn_load_messages(Arc::clone(&self.session), rid, self.tx.clone());
+    }
+
+    pub fn move_selection(&mut self, delta: isize) {
+        let len = self.visible_indices().len();
+        if len == 0 {
+            return;
+        }
+        let cur = self.list_state.selected().unwrap_or(0) as isize;
+        let next = (cur + delta).clamp(0, (len - 1) as isize) as usize;
+        if Some(next) != self.list_state.selected() {
+            self.select_index(next);
+        }
+    }
+
+    pub fn cycle_platform_filter(&mut self) {
+        self.set_platform_filter(self.platform_filter.next());
+    }
+
+    pub fn set_platform_filter(&mut self, filter: PlatformFilter) {
+        self.platform_filter = filter;
+        self.select_index(0);
+        let count = self.visible_indices().len();
+        self.status = format!("Showing: {} ({count})", filter.label());
+    }
+
+    pub fn refresh(&mut self) {
+        spawn_load_rooms(Arc::clone(&self.session), self.tx.clone());
+        if let Some(rid) = self.current_room.clone() {
+            spawn_load_messages(Arc::clone(&self.session), rid, self.tx.clone());
+        }
+        if self.session.allow_bridge_probes() {
+            spawn_health_check_once(Arc::clone(&self.session), self.tx.clone());
+        }
+        self.status = "Refreshed".into();
+    }
+
+    pub fn jump_unread(&mut self) {
+        self.filter.clear();
+        let vis = self.visible_indices();
+        if let Some(pos) = vis
+            .iter()
+            .position(|&ri| self.unread.get(&self.rooms[ri].id).copied().unwrap_or(0) > 0)
+        {
+            self.select_index(pos);
+        } else {
+            self.status = "No unread chats".into();
+        }
+    }
+
+    /// Execute one submitted input line (slash commands, login cookies, files, or text).
+    pub fn execute_input(&mut self, msg: String, is_fullscreen: bool) -> CommandAction {
+        if self.login_mode {
+            self.login_mode = false;
+            if !self.session.allow_bridge_login() {
+                self.status = WORK_CLIENT_LOGIN_ERR.into();
+            } else if msg.is_empty() {
+                self.status = "Login cancelled".into();
+            } else {
+                self.status = "Login: sending cookies…".into();
+                spawn_login(Arc::clone(&self.session), Some(msg), self.tx.clone());
+            }
+            return CommandAction::None;
+        }
+        if msg.is_empty() {
+            return CommandAction::None;
+        }
+        if let Some(cookies) = msg.strip_prefix("/login ") {
+            self.login_mode = false;
+            if !self.session.allow_bridge_login() {
+                self.status = WORK_CLIENT_LOGIN_ERR.into();
+            } else {
+                let cookies = cookies.trim().to_string();
+                self.status = "Login: sending cookies…".into();
+                spawn_login(Arc::clone(&self.session), Some(cookies), self.tx.clone());
+            }
+            return CommandAction::None;
+        }
+        if let Some(n_str) = msg.strip_prefix("/lines ") {
+            if let Ok(n) = n_str.trim().parse::<u16>() {
+                let clamped = n.clamp(MIN_INLINE_LINES, MAX_INLINE_LINES);
+                self.inline_lines = clamped;
+                self.status = format!("Dock height: {clamped} lines");
+                return CommandAction::ResizeInline(clamped);
+            }
+            self.status = format!("Usage: /lines {MIN_INLINE_LINES}..{MAX_INLINE_LINES}");
+            return CommandAction::None;
+        }
+
+        match msg.as_str() {
+            "/login" => {
+                if !self.session.allow_bridge_login() {
+                    self.status = WORK_CLIENT_LOGIN_ERR.into();
+                } else {
+                    self.status = "Login: reading cookies from clipboard…".into();
+                    spawn_login(Arc::clone(&self.session), None, self.tx.clone());
+                }
+                CommandAction::None
+            }
+            "/q" | "/quit" => CommandAction::Quit,
+            "/full" | "/sidebar" => {
+                if is_fullscreen {
+                    CommandAction::None
+                } else {
+                    CommandAction::SwitchMode
+                }
+            }
+            "/quick" | "/zen" | "/inline" => {
+                if is_fullscreen {
+                    CommandAction::SwitchMode
+                } else {
+                    CommandAction::None
+                }
+            }
+            "/chats" => CommandAction::OpenPicker,
+            "/all" => {
+                self.set_platform_filter(PlatformFilter::All);
+                CommandAction::None
+            }
+            "/m" | "/messenger" | "/fb" => {
+                self.set_platform_filter(PlatformFilter::Messenger);
+                CommandAction::None
+            }
+            "/i" | "/imessage" => {
+                self.set_platform_filter(PlatformFilter::IMessage);
+                CommandAction::None
+            }
+            "/z" | "/zalo" => {
+                self.set_platform_filter(PlatformFilter::Zalo);
+                CommandAction::None
+            }
+            "/status" => {
+                if self.session.allow_bridge_probes() {
+                    self.status = self.health.summary();
+                    spawn_health_check_once(Arc::clone(&self.session), self.tx.clone());
+                } else {
+                    let mode = if self.session.is_ephemeral() {
+                        "ephemeral (auto-logout)"
+                    } else {
+                        "memory-only token"
+                    };
+                    self.status = format!(
+                        "work-client · zero-disk · {} · {mode}",
+                        self.session.homeserver
+                    );
+                }
+                CommandAction::None
+            }
+            "/tall" => {
+                self.inline_lines = 16;
+                self.status = "Dock height: 16 lines".into();
+                CommandAction::ResizeInline(16)
+            }
+            "/short" => {
+                self.inline_lines = DEFAULT_INLINE_LINES;
+                self.status = format!("Dock height: {DEFAULT_INLINE_LINES} lines");
+                CommandAction::ResizeInline(DEFAULT_INLINE_LINES)
+            }
+            "/help" | "/?" => {
+                self.status = if self.session.work_client {
+                    "/all /m /i /z filter · /status · /lines N · /r refresh · ^O pick · ^T cycle · ^F full · /q"
+                        .into()
+                } else {
+                    "/all /m /i /z filter · /status · /lines N · /login · /o open · /s save · /p paste · ^O pick · ^T cycle · ^F full · /q"
+                        .into()
+                };
+                CommandAction::None
+            }
+            "/o" | "/open" | "/img" => {
+                if !self.session.allow_media_download() {
+                    self.status = WORK_CLIENT_DISK_ERR.into();
+                } else if let Some(ev) = self.latest_media(true).or_else(|| self.latest_media(false))
+                {
+                    spawn_fetch_media(Arc::clone(&self.session), ev, true, self.tx.clone());
+                } else {
+                    self.status = "No image in this chat".into();
+                }
+                CommandAction::None
+            }
+            "/s" | "/save" => {
+                if !self.session.allow_media_download() {
+                    self.status = WORK_CLIENT_DISK_ERR.into();
+                } else if let Some(ev) = self.latest_media(false) {
+                    spawn_fetch_media(Arc::clone(&self.session), ev, false, self.tx.clone());
+                } else {
+                    self.status = "No media in this chat".into();
+                }
+                CommandAction::None
+            }
+            "/r" | "/refresh" => {
+                self.refresh();
+                CommandAction::None
+            }
+            _ => {
+                self.submit(msg);
+                CommandAction::None
+            }
+        }
+    }
+
+    /// Send the input: `/paste` sends the clipboard image, `/send <path>` or a
+    /// dragged-in file path sends that file, anything else is text.
+    pub fn submit(&mut self, msg: String) {
+        let Some(rid) = self.current_room.clone() else {
+            return;
+        };
+        if !self.session.allow_file_upload() {
+            if msg == "/paste" || msg == "/p" || msg == "/send" || msg.starts_with("/send ") {
+                self.status = WORK_CLIENT_DISK_ERR.into();
+                return;
+            }
+            self.record_send(&rid);
+            spawn_send_message(Arc::clone(&self.session), rid, msg, self.tx.clone());
+            return;
+        }
+        let file = if msg == "/paste" || msg == "/p" {
+            match clipboard_image() {
+                Some(p) => p,
+                None => {
+                    self.status = "Clipboard has no image".into();
+                    return;
+                }
+            }
+        } else if let Some(rest) = msg.strip_prefix("/send ") {
+            match as_file_path(rest) {
+                Some(p) => p,
+                None => {
+                    self.status = format!("No such file: {}", rest.trim());
+                    return;
+                }
+            }
+        } else if let Some(p) = as_file_path(&msg) {
+            p
+        } else {
+            self.record_send(&rid);
+            spawn_send_message(Arc::clone(&self.session), rid, msg, self.tx.clone());
+            return;
+        };
+        self.record_send(&rid);
+        self.status = format!(
+            "Uploading {}…",
+            file.file_name().unwrap_or_default().to_string_lossy()
+        );
+        spawn_send_file(Arc::clone(&self.session), rid, file, self.tx.clone());
+    }
+
+    pub fn record_send(&mut self, room_id: &str) {
+        let entry = self.frecency.entry(room_id.to_string()).or_default();
+        entry.sends = entry.sends.saturating_add(1);
+        entry.last_interacted_ms = now_ms();
+        if self.session.allow_disk_persistence() {
+            save_frecency(&self.frecency);
+        }
+        self.sort_rooms();
+    }
+
+    pub fn record_open(&mut self, room_id: &str) {
+        let entry = self.frecency.entry(room_id.to_string()).or_default();
+        entry.opens = entry.opens.saturating_add(1);
+        entry.last_interacted_ms = entry.last_interacted_ms.max(now_ms());
+        if self.session.allow_disk_persistence() {
+            save_frecency(&self.frecency);
+        }
+        self.sort_rooms();
+    }
+
+    fn seed_frecency_from_history(&mut self, room_id: &str, events: &[MsgEvent]) {
+        if self.frecency.contains_key(room_id) {
+            return;
+        }
+        let my_msgs: Vec<&MsgEvent> = events
+            .iter()
+            .filter(|e| self.session.is_me(&e.sender))
+            .collect();
+        if my_msgs.is_empty() {
+            return;
+        }
+        let last_ts = my_msgs.iter().map(|e| e.ts_ms).max().unwrap_or(0);
+        self.frecency.insert(
+            room_id.to_string(),
+            FrecencyEntry {
+                sends: my_msgs.len() as u32,
+                opens: 1,
+                last_interacted_ms: last_ts,
+            },
+        );
+        if self.session.allow_disk_persistence() {
+            save_frecency(&self.frecency);
+        }
+    }
+
+    pub fn sort_rooms(&mut self) {
+        let now = now_ms();
+        let frecency = &self.frecency;
+        let unread = &self.unread;
+        self.rooms.sort_by(|a, b| {
+            let ua = unread.get(&a.id).copied().unwrap_or(0) > 0;
+            let ub = unread.get(&b.id).copied().unwrap_or(0) > 0;
+            let sa = frecency_score(a, frecency.get(&a.id), now);
+            let sb = frecency_score(b, frecency.get(&b.id), now);
+            ub.cmp(&ua)
+                .then_with(|| sb.total_cmp(&sa))
+                .then_with(|| b.last_ts.cmp(&a.last_ts))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        if let Some(cur) = &self.current_room {
+            let vis = self.visible_indices();
+            if let Some(pos) = vis.iter().position(|&ri| self.rooms[ri].id == *cur) {
+                self.list_state.select(Some(pos));
+            }
+        }
+    }
+
+    pub fn latest_media(&self, images_only: bool) -> Option<MsgEvent> {
+        let rid = self.current_room.as_ref()?;
+        let evs = self.messages.get(rid)?;
+        evs.iter()
+            .rev()
+            .find(|e| {
+                if images_only {
+                    e.msgtype == "m.image"
+                } else {
+                    matches!(
+                        e.msgtype.as_str(),
+                        "m.image" | "m.file" | "m.video" | "m.audio"
+                    )
+                }
+            })
+            .cloned()
+    }
+
+    pub fn handle_events(&mut self) {
+        while let Ok(ev) = self.rx.try_recv() {
+            match ev {
+                UiEvent::RoomsLoaded(mut rooms) => {
+                    let had_current = self.current_room.clone();
+                    let old_ts: HashMap<String, i64> =
+                        self.rooms.iter().map(|r| (r.id.clone(), r.last_ts)).collect();
+                    for r in &mut rooms {
+                        if let Some(&ts) = old_ts.get(&r.id) {
+                            r.last_ts = ts;
+                        }
+                    }
+                    self.rooms = rooms;
+                    self.sort_rooms();
+                    if self.rooms.is_empty() {
+                        self.status = "No chats found".into();
+                    } else {
+                        self.status = format!("{} chats", self.rooms.len());
+                        if let Some(q) = self.initial_chat.take() {
+                            let needle = fold_vi(&q);
+                            let vis = self.visible_indices();
+                            let matched = vis
+                                .iter()
+                                .position(|&ri| fold_vi(&self.rooms[ri].name).contains(&needle))
+                                .unwrap_or(0);
+                            self.select_index(matched);
+                            self.focus = Focus::Input;
+                        } else {
+                            let idx = had_current
+                                .and_then(|id| {
+                                    self.visible_indices()
+                                        .iter()
+                                        .position(|&ri| self.rooms[ri].id == id)
+                                })
+                                .unwrap_or(0);
+                            self.select_index(idx);
+                        }
+                    }
+                }
+                UiEvent::RoomTimestamps(ts_map) => {
+                    for r in &mut self.rooms {
+                        if let Some(&ts) = ts_map.get(&r.id) {
+                            if ts > r.last_ts {
+                                r.last_ts = ts;
+                            }
+                        }
+                    }
+                    self.sort_rooms();
+                }
+                UiEvent::MessagesLoaded { room_id, events } => {
+                    let latest = events.last().map(|e| e.ts_ms).unwrap_or(0);
+                    if let Some(r) = self.rooms.iter_mut().find(|r| r.id == room_id) {
+                        if latest > r.last_ts {
+                            r.last_ts = latest;
+                        }
+                    }
+                    for ev in &events {
+                        if ev.msgtype == "m.image" {
+                            if let Some(mxc) = &ev.url {
+                                if !self.thumbs.contains_key(mxc)
+                                    && self.thumb_pending.insert(mxc.clone())
+                                {
+                                    spawn_fetch_thumb(
+                                        Arc::clone(&self.session),
+                                        mxc.clone(),
+                                        self.tx.clone(),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    self.seed_frecency_from_history(&room_id, &events);
+                    self.messages.insert(room_id.clone(), events);
+                    if self.current_room.as_deref() == Some(&room_id) {
+                        self.scroll_from_bottom = 0;
+                    }
+                    self.sort_rooms();
+                }
+                UiEvent::MembersLoaded(names) => {
+                    self.member_names.extend(names);
+                }
+                UiEvent::ThumbReady { mxc, lines } => {
+                    self.thumb_pending.remove(&mxc);
+                    self.thumbs.insert(mxc, lines);
+                }
+                UiEvent::SyncRoomUpdated {
+                    room_id,
+                    ts_ms,
+                    unread_inc,
+                } => {
+                    if let Some(r) = self.rooms.iter_mut().find(|r| r.id == room_id) {
+                        if ts_ms > r.last_ts {
+                            r.last_ts = ts_ms;
+                        }
+                    }
+                    if self.current_room.as_deref() == Some(&room_id) {
+                        spawn_load_messages(Arc::clone(&self.session), room_id, self.tx.clone());
+                    } else if unread_inc > 0 {
+                        *self.unread.entry(room_id).or_insert(0) += unread_inc;
+                    }
+                    self.sort_rooms();
+                }
+                UiEvent::Status(s) => self.status = s,
+                UiEvent::BridgeHealth(h) => self.health = h,
+                UiEvent::Error(e) => self.status = format!("Error: {e}"),
+            }
+        }
+    }
+
+    // --- Input editing (with readline shortcuts) ---
+
+    pub fn handle_paste(&mut self, text: &str) {
+        let flat = text
+            .replace("\\\r\n", " ")
+            .replace("\\\n", " ")
+            .replace(['\r', '\n'], " ");
+        for c in flat.chars() {
+            self.insert_char(c);
+        }
+    }
+
+    pub fn insert_char(&mut self, c: char) {
+        self.input.insert(self.cursor_byte, c);
+        self.cursor_byte += c.len_utf8();
+    }
+
+    pub fn backspace(&mut self) {
+        if self.cursor_byte == 0 {
+            return;
+        }
+        let prev = self.input[..self.cursor_byte]
+            .char_indices()
+            .last()
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        self.input.drain(prev..self.cursor_byte);
+        self.cursor_byte = prev;
+    }
+
+    pub fn delete_forward(&mut self) {
+        if self.cursor_byte >= self.input.len() {
+            return;
+        }
+        if let Some(c) = self.input[self.cursor_byte..].chars().next() {
+            self.input
+                .drain(self.cursor_byte..self.cursor_byte + c.len_utf8());
+        }
+    }
+
+    pub fn move_cursor_left(&mut self) {
+        if self.cursor_byte == 0 {
+            return;
+        }
+        self.cursor_byte = self.input[..self.cursor_byte]
+            .char_indices()
+            .last()
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+    }
+
+    pub fn move_cursor_right(&mut self) {
+        if self.cursor_byte >= self.input.len() {
+            return;
+        }
+        if let Some(c) = self.input[self.cursor_byte..].chars().next() {
+            self.cursor_byte += c.len_utf8();
+        }
+    }
+
+    pub fn move_cursor_home(&mut self) {
+        self.cursor_byte = 0;
+    }
+
+    pub fn move_cursor_end(&mut self) {
+        self.cursor_byte = self.input.len();
+    }
+
+    pub fn delete_word_back(&mut self) {
+        if self.cursor_byte == 0 {
+            return;
+        }
+        let before = &self.input[..self.cursor_byte];
+        let trimmed_end = before.trim_end_matches(|c: char| c.is_whitespace()).len();
+        let word_start = before[..trimmed_end]
+            .rfind(|c: char| c.is_whitespace())
+            .map(|i| i + before[i..].chars().next().map_or(1, |c| c.len_utf8()))
+            .unwrap_or(0);
+        self.input.drain(word_start..self.cursor_byte);
+        self.cursor_byte = word_start;
+    }
+
+    pub fn kill_to_end(&mut self) {
+        self.input.truncate(self.cursor_byte);
+    }
+
+    pub fn kill_to_start(&mut self) {
+        self.input.drain(..self.cursor_byte);
+        self.cursor_byte = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::work_client::{SecretString, DEFAULT_HOMESERVER, DEFAULT_USER_ID};
+
+    fn test_app() -> App {
+        let session = Arc::new(SessionContext::new(
+            DEFAULT_HOMESERVER.into(),
+            DEFAULT_USER_ID.into(),
+            SecretString::new(String::new()),
+            false,
+            false,
+        ));
+        App::new_without_threads(session, true, None, PlatformFilter::All, DEFAULT_INLINE_LINES)
+    }
+
+    fn work_app() -> App {
+        let session = Arc::new(SessionContext::new(
+            "http://127.0.0.1:9".into(),
+            DEFAULT_USER_ID.into(),
+            SecretString::new("syt_test".into()),
+            true,
+            true,
+        ));
+        let mut app = App::new_without_threads(
+            session,
+            false,
+            None,
+            PlatformFilter::All,
+            DEFAULT_INLINE_LINES,
+        );
+        app.current_room = Some("!room:localhost".into());
+        app
+    }
+
+    #[test]
+    fn readline_editing_handles_vietnamese_utf8() {
+        let mut app = test_app();
+        app.handle_paste("xin chào thế giới");
+        app.delete_word_back();
+        assert_eq!(app.input, "xin chào thế ");
+        app.move_cursor_home();
+        assert_eq!(app.cursor_byte, 0);
+        app.move_cursor_right();
+        app.delete_forward();
+        assert_eq!(app.input, "xn chào thế ");
+        app.move_cursor_end();
+        app.move_cursor_left();
+        app.kill_to_end();
+        assert_eq!(app.input, "xn chào thế");
+        app.move_cursor_left();
+        app.kill_to_start();
+        assert_eq!(app.input, "ế");
+    }
+
+    #[test]
+    fn lines_command_clamps_height() {
+        let mut app = test_app();
+        assert_eq!(
+            app.execute_input("/lines 14".into(), false),
+            CommandAction::ResizeInline(14)
+        );
+        assert_eq!(app.inline_lines, 14);
+        assert_eq!(
+            app.execute_input("/lines 99".into(), false),
+            CommandAction::ResizeInline(MAX_INLINE_LINES)
+        );
+        assert_eq!(
+            app.execute_input("/lines 2".into(), false),
+            CommandAction::ResizeInline(MIN_INLINE_LINES)
+        );
+    }
+
+    #[test]
+    fn work_client_blocks_disk_and_login_commands() {
+        let mut app = work_app();
+        assert!(app.frecency.is_empty());
+
+        app.submit("/paste".into());
+        assert_eq!(app.status, WORK_CLIENT_DISK_ERR);
+        assert!(app.frecency.is_empty());
+
+        app.status.clear();
+        app.submit("/send /etc/hosts".into());
+        assert_eq!(app.status, WORK_CLIENT_DISK_ERR);
+        assert!(app.frecency.is_empty());
+
+        app.status.clear();
+        app.execute_input("/open".into(), true);
+        assert_eq!(app.status, WORK_CLIENT_DISK_ERR);
+
+        app.status.clear();
+        app.execute_input("/save".into(), true);
+        assert_eq!(app.status, WORK_CLIENT_DISK_ERR);
+
+        app.status.clear();
+        app.execute_input("/login".into(), true);
+        assert_eq!(app.status, WORK_CLIENT_LOGIN_ERR);
+
+        app.status.clear();
+        app.execute_input("/status".into(), true);
+        assert!(app.status.contains("work-client · zero-disk"));
+        assert!(app.status.contains("ephemeral"));
+    }
+}
