@@ -1,5 +1,8 @@
+mod aio_core;
 mod app;
 mod bridges;
+mod connector;
+mod direct;
 mod matrix;
 mod platform;
 mod ui;
@@ -10,7 +13,7 @@ use crossterm::{
     execute,
     terminal::{disable_raw_mode, LeaveAlternateScreen},
 };
-use std::{env, io, sync::Arc};
+use std::{env, io, path::PathBuf, sync::Arc};
 
 use app::{App, Focus, UiExit};
 use matrix::load_token;
@@ -58,6 +61,10 @@ fn main() -> io::Result<()> {
         }
         default_hook(info);
     }));
+
+    if opts.direct {
+        return run_direct(&opts);
+    }
 
     let session = if work_client {
         Arc::new(prompt_work_client_auth(&opts)?)
@@ -113,4 +120,68 @@ fn main() -> io::Result<()> {
     }
 
     run_res
+}
+
+/// `$AIO_MESSENGER_CONNECTOR`, else the connector built next to this binary in the same
+/// checkout, else `aio-messenger-connector` on PATH.
+fn connector_program() -> String {
+    if let Ok(p) = env::var("AIO_MESSENGER_CONNECTOR") {
+        if !p.trim().is_empty() {
+            return p;
+        }
+    }
+    let built = env::current_exe().ok().and_then(|exe| {
+        // <repo>/tui/target/<profile>/messenger-tui
+        let repo = exe.parent()?.parent()?.parent()?.parent()?.to_path_buf();
+        let p: PathBuf = repo.join("connectors/messenger/target/release/aio-messenger-connector");
+        p.is_file().then_some(p)
+    });
+    built
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "aio-messenger-connector".into())
+}
+
+/// Messenger through the connector. Loads no Matrix token and starts no Matrix thread; the
+/// session context exists only because the renderer asks it who "me" is.
+fn run_direct(opts: &work_client::CliOptions) -> io::Result<()> {
+    let program = connector_program();
+    let host = direct::Direct::start(&program, &["run".to_string()]).map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!("cannot start the Messenger connector ({program}): {e}"),
+        )
+    })?;
+    let session = Arc::new(SessionContext::new(
+        "direct:".into(),
+        direct::ME.into(),
+        SecretString::new(String::new()),
+        false,
+        false,
+    ));
+    let mut app = App::new_direct(
+        Arc::clone(&session),
+        !opts.sidebar,
+        opts.initial_chat.clone(),
+        opts.platform_filter,
+        opts.inline_lines,
+        host,
+    );
+    let mut fullscreen = opts.sidebar;
+    let res = loop {
+        let exit = if fullscreen {
+            app.show_sidebar = true;
+            run_fullscreen(&mut app)
+        } else {
+            app.focus = Focus::Input;
+            run_inline(&mut app)
+        };
+        match exit {
+            Ok(UiExit::Quit) => break Ok(()),
+            Ok(UiExit::SwitchMode) => fullscreen = !fullscreen,
+            Err(e) => break Err(e),
+        }
+    };
+    // Dropping the app stops the connector (shutdown, then kill after 2 s).
+    drop(app);
+    res
 }

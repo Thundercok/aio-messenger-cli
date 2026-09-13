@@ -1,0 +1,62 @@
+# AIO connector protocol, version 1
+
+A connector is a separate program that AIO starts and talks to over its stdin and stdout, one
+JSON object per line (UTF-8, `\n` terminated, at most 1 MiB per line). The connector writes
+diagnostics to stderr only; AIO sends that to a log file, never to the terminal it draws on.
+
+Every line carries `"v": 1`. A reader rejects a line with another version, invalid JSON or an
+unknown `event`/`cmd`, reports it by length only and keeps going. **Error texts never quote the
+line**, because a line may hold message text.
+
+The implementations are `tui/src/connector.rs` (host side) and
+`connectors/messenger/src/wire.rs` (connector side). Both test against the same file,
+[`connector-protocol/sample.jsonl`](connector-protocol/sample.jsonl), which the connector's
+encoder generated.
+
+## Commands (AIO → connector)
+
+| `cmd` | Fields | Answer |
+|---|---|---|
+| `load_conversations` | | `conversations` |
+| `load_history` | `conversation`, `before_ms` (optional, exclusive), `limit` | `history` |
+| `send` | `conversation`, `local` (AIO's id for the pending message), `content` | `send_confirmed` or `send_failed`, same `local` |
+| `shutdown` | | the connector emits `status disconnected` and exits 0 |
+
+AIO closes stdin and kills the process 2 s after `shutdown` if it has not exited.
+
+## Events (connector → AIO)
+
+| `event` | Fields |
+|---|---|
+| `hello` | `platform` (`messenger`), `account`, `display_name` (optional). Always the first line. |
+| `status` | `status` (`connecting`, `connected`, `reconnecting`, `auth_expired`, `disconnected`, `failed`), `attempt`, `detail` (optional, never secret) |
+| `conversations` | `conversations`: the full list, replacing what AIO had |
+| `conversation_updated` | `conversation`: one entry, merged |
+| `history` | `conversation`, `messages` (oldest first), `reached_start` |
+| `received` | `message`: live, including the echo of our own send |
+| `send_confirmed` | `conversation`, `local`, `id` (server id), `ts_ms` |
+| `send_failed` | `conversation`, `local`, `error` |
+
+A conversation is `id`, `title` (optional; a 1:1 chat without one is named after its peer),
+`participants` (`id`, optional `name`), `last_activity_ms`, `unread` (optional: when absent AIO
+keeps its own count), `is_group`, `e2ee` and `capabilities`:
+
+| Capability | Meaning |
+|---|---|
+| `send_text` | Text sends are delivered. False means AIO refuses the send before it reaches the connector. |
+| `send_attachment` | Files can be sent. |
+| `react` | Reactions can be sent. |
+| `full_history` | `load_history` returns real pages. |
+| `open_marks_read` | Opening the conversation may mark it read on the server. |
+
+Message `content` is tagged by `type`: `text` (`text`), `image`/`file`/`video`/`audio`
+(`name`, `mime`, optional `size`, `remote_ref`, `path`) or `unsupported` (`kind`, such as
+`share` or `poll`).
+
+## Rules
+
+- History messages and live messages may overlap; AIO de-duplicates by message id.
+- `received` for our own message can arrive before `send_confirmed`; AIO reconciles both.
+- `auth_expired` means only a person can fix it (sign in again). The connector then stops
+  trying and waits for `shutdown`.
+- Nothing on this channel carries cookies, tokens or passwords.

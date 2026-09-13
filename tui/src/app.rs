@@ -8,6 +8,7 @@ use std::{
 };
 
 use crate::{
+    aio_core::{ConnectionStatus, ConversationId},
     bridges::{spawn_health_check, spawn_health_check_once, spawn_login},
     matrix::{
         as_file_path, clipboard_image, fold_vi, frecency_score, load_frecency, now_ms,
@@ -15,7 +16,8 @@ use crate::{
         spawn_load_rooms, spawn_send_file, spawn_send_message, spawn_sync_loop, FrecencyEntry,
         MsgEvent, Room, UiEvent,
     },
-    platform::{BridgeHealth, PlatformFilter},
+    direct::{self, AppError, AppEvent, Direct, SendResult},
+    platform::{BridgeHealth, BridgeStatus, PlatformFilter},
     work_client::{
         wipe_string, SessionContext, WORK_CLIENT_DISK_ERR, WORK_CLIENT_LOGIN_ERR,
     },
@@ -73,6 +75,8 @@ pub struct App {
     pub cursor_byte: usize,
     pub scroll_from_bottom: u16,
     pub status: String,
+    /// Set in `--direct` mode: Messenger through the connector, and no Matrix at all.
+    pub direct: Option<Direct>,
 }
 
 impl Drop for App {
@@ -145,7 +149,37 @@ impl App {
             cursor_byte: 0,
             scroll_from_bottom: 0,
             status: "Loading chats…".into(),
+            direct: None,
         }
+    }
+
+    /// Direct mode: starts no Matrix, bridge or health thread. Everything arrives from the
+    /// connector through `direct`.
+    pub fn new_direct(
+        session: Arc<SessionContext>,
+        zen: bool,
+        initial_chat: Option<String>,
+        platform_filter: PlatformFilter,
+        inline_lines: u16,
+        direct: Direct,
+    ) -> Self {
+        let mut app = Self::new_without_threads(
+            session,
+            zen,
+            initial_chat,
+            platform_filter,
+            inline_lines,
+        );
+        // The frecency file holds Matrix room ids; direct mode keeps its own in memory.
+        app.frecency.clear();
+        app.health = BridgeHealth {
+            meta: BridgeStatus::Checking,
+            imessage: BridgeStatus::Unconfigured,
+            zalo: BridgeStatus::Unconfigured,
+        };
+        app.direct = Some(direct);
+        app.status = "Connecting to Messenger…".into();
+        app
     }
 
     pub fn new(
@@ -212,8 +246,15 @@ impl App {
         let idx = idx.min(vis.len() - 1);
         self.list_state.select(Some(idx));
         let rid = self.rooms[vis[idx]].id.clone();
+        let switched = self.current_room.as_deref() != Some(rid.as_str());
         self.current_room = Some(rid.clone());
         self.scroll_from_bottom = 0;
+        if self.direct.is_some() {
+            if switched {
+                self.open_direct(rid);
+            }
+            return;
+        }
         spawn_load_messages(Arc::clone(&self.session), rid, self.tx.clone());
     }
 
@@ -241,6 +282,13 @@ impl App {
     }
 
     pub fn refresh(&mut self) {
+        if let Some(d) = self.direct.as_mut() {
+            self.status = match d.refresh() {
+                Some(_) => "Messenger connector is not running".into(),
+                None => "Refreshing chats…".into(),
+            };
+            return;
+        }
         spawn_load_rooms(Arc::clone(&self.session), self.tx.clone());
         if let Some(rid) = self.current_room.clone() {
             spawn_load_messages(Arc::clone(&self.session), rid, self.tx.clone());
@@ -266,6 +314,13 @@ impl App {
 
     /// Execute one submitted input line (slash commands, login cookies, files, or text).
     pub fn execute_input(&mut self, msg: String, is_fullscreen: bool) -> CommandAction {
+        if self.direct.is_some() {
+            // Cookie entry belongs to the Matrix bridge; direct mode never takes it here.
+            self.login_mode = false;
+            if self.direct_command(&msg) {
+                return CommandAction::None;
+            }
+        }
         if self.login_mode {
             self.login_mode = false;
             if !self.session.allow_bridge_login() {
@@ -420,6 +475,10 @@ impl App {
         let Some(rid) = self.current_room.clone() else {
             return;
         };
+        if self.direct.is_some() {
+            self.submit_direct(rid, msg);
+            return;
+        }
         if !self.session.allow_file_upload() {
             if msg == "/paste" || msg == "/p" || msg == "/send" || msg.starts_with("/send ") {
                 self.status = WORK_CLIENT_DISK_ERR.into();
@@ -460,11 +519,15 @@ impl App {
         spawn_send_file(Arc::clone(&self.session), rid, file, self.tx.clone());
     }
 
+    fn persist_frecency(&self) -> bool {
+        self.direct.is_none() && self.session.allow_disk_persistence()
+    }
+
     pub fn record_send(&mut self, room_id: &str) {
         let entry = self.frecency.entry(room_id.to_string()).or_default();
         entry.sends = entry.sends.saturating_add(1);
         entry.last_interacted_ms = now_ms();
-        if self.session.allow_disk_persistence() {
+        if self.persist_frecency() {
             save_frecency(&self.frecency);
         }
         self.sort_rooms();
@@ -474,7 +537,7 @@ impl App {
         let entry = self.frecency.entry(room_id.to_string()).or_default();
         entry.opens = entry.opens.saturating_add(1);
         entry.last_interacted_ms = entry.last_interacted_ms.max(now_ms());
-        if self.session.allow_disk_persistence() {
+        if self.persist_frecency() {
             save_frecency(&self.frecency);
         }
         self.sort_rooms();
@@ -500,7 +563,7 @@ impl App {
                 last_interacted_ms: last_ts,
             },
         );
-        if self.session.allow_disk_persistence() {
+        if self.persist_frecency() {
             save_frecency(&self.frecency);
         }
     }
@@ -546,6 +609,7 @@ impl App {
     }
 
     pub fn handle_events(&mut self) {
+        self.poll_direct();
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
                 UiEvent::RoomsLoaded(mut rooms) => {
@@ -654,6 +718,243 @@ impl App {
         }
     }
 
+    // --- Direct mode ---
+
+    /// Slash commands that mean something else, or nothing, without Matrix. Returns true
+    /// when the command was handled here.
+    fn direct_command(&mut self, msg: &str) -> bool {
+        let cmd = msg.split_whitespace().next().unwrap_or("");
+        self.status = match cmd {
+            // Never echo what follows /login: it may be a cookie someone pasted.
+            "/login" => "Direct mode signs in outside the chat: quit, run \
+                         `aio-messenger --direct login --replace`, then start again"
+                .into(),
+            "/o" | "/open" | "/img" | "/s" | "/save" => {
+                "Opening or saving media is not available in direct mode yet".into()
+            }
+            "/p" | "/paste" | "/send" => "Sending files is not available in direct mode yet".into(),
+            "/status" | "/metrics" => {
+                let d = self.direct.as_ref().expect("direct mode");
+                let state = if d.running() { "running" } else { "stopped" };
+                format!("connector {state} · {}", d.metrics_report())
+            }
+            "/older" => {
+                let Some(rid) = self.current_room.clone() else {
+                    return true;
+                };
+                let d = self.direct.as_mut().expect("direct mode");
+                match d.load_older(&ConversationId(rid)) {
+                    Ok(true) => "Loading older messages…".into(),
+                    Ok(false) => "No older messages to load".into(),
+                    Err(e) => direct_error_text(&e),
+                }
+            }
+            "/help" | "/?" => "direct · /older history · /status timings · /all /m filter · \
+                               /lines N · /r refresh · ^O pick · ^F full · /q"
+                .into(),
+            _ => return false,
+        };
+        true
+    }
+
+    fn submit_direct(&mut self, rid: String, msg: String) {
+        if as_file_path(&msg).is_some() {
+            self.status = "Sending files is not available in direct mode yet".into();
+            return;
+        }
+        let id = ConversationId(rid.clone());
+        let res = self
+            .direct
+            .as_mut()
+            .expect("direct mode")
+            .send_text(&id, msg);
+        match res {
+            Ok(()) => {
+                self.record_send(&rid);
+                self.project_messages(&id);
+            }
+            Err(e) => self.status = format!("Not sent: {e}"),
+        }
+    }
+
+    fn open_direct(&mut self, rid: String) {
+        let id = ConversationId(rid);
+        let Some(d) = self.direct.as_mut() else {
+            return;
+        };
+        if let Some(AppEvent::Error(e)) = d.open(&id) {
+            self.status = direct_error_text(&e);
+        } else if d
+            .store
+            .conversation(&id)
+            .is_some_and(|c| c.end_to_end_encrypted)
+        {
+            self.status = "End-to-end encrypted chat: Messenger's web gateway returns no \
+                           history and drops sends here, so it is read-only and may look empty"
+                .into();
+        }
+        self.project_messages(&id);
+        self.project_unread();
+        if let Some(d) = self.direct.as_mut() {
+            d.switch_shown(&id);
+        }
+    }
+
+    /// Applies what the connector sent since the last frame. Never blocks.
+    fn poll_direct(&mut self) {
+        let Some(d) = self.direct.as_mut() else {
+            return;
+        };
+        let events = d.poll();
+        if events.is_empty() {
+            return;
+        }
+        let mut rooms_changed = false;
+        let mut first_list = false;
+        let mut touched: Vec<ConversationId> = Vec::new();
+        for (_, ev) in events {
+            match ev {
+                AppEvent::ConnectionChanged(s) => {
+                    self.health.meta = match &s {
+                        ConnectionStatus::Connected => BridgeStatus::Connected,
+                        ConnectionStatus::Connecting | ConnectionStatus::Reconnecting { .. } => {
+                            BridgeStatus::Checking
+                        }
+                        ConnectionStatus::AuthExpired => {
+                            BridgeStatus::LoggedOut("sign in again".into())
+                        }
+                        ConnectionStatus::Disconnected | ConnectionStatus::Failed(_) => {
+                            BridgeStatus::Offline
+                        }
+                    };
+                    self.status = connection_text(&s);
+                }
+                AppEvent::ConversationsLoaded => {
+                    first_list |= self.rooms.is_empty();
+                    rooms_changed = true;
+                }
+                AppEvent::ConversationUpdated(_) => rooms_changed = true,
+                AppEvent::MessageReceived(c) | AppEvent::MessageSent(SendResult::Confirmed(c)) => {
+                    touched.push(c);
+                }
+                AppEvent::MessageSent(SendResult::Failed {
+                    conversation,
+                    error,
+                }) => {
+                    self.status = format!("Not sent: {error}");
+                    touched.push(conversation);
+                }
+                AppEvent::Error(e) => {
+                    if e == AppError::ConnectorExited {
+                        self.health.meta = BridgeStatus::Offline;
+                    }
+                    self.status = direct_error_text(&e);
+                }
+            }
+        }
+        touched.sort_by(|a, b| a.0.cmp(&b.0));
+        touched.dedup();
+        for c in &touched {
+            self.project_messages(c);
+        }
+        if rooms_changed || !touched.is_empty() {
+            self.project_rooms();
+        }
+        if first_list {
+            self.status = format!("{} chats", self.rooms.len());
+            let vis = self.visible_indices();
+            let idx = self
+                .initial_chat
+                .take()
+                .map(|q| {
+                    let needle = fold_vi(&q);
+                    self.focus = Focus::Input;
+                    vis.iter()
+                        .position(|&ri| fold_vi(&self.rooms[ri].name).contains(&needle))
+                        .unwrap_or(0)
+                })
+                .unwrap_or(0);
+            self.select_index(idx);
+        }
+        if let Some(d) = self.direct.as_mut() {
+            d.projected();
+            if let Some(cur) = self.current_room.clone() {
+                d.switch_shown(&ConversationId(cur));
+            }
+        }
+    }
+
+    fn project_rooms(&mut self) {
+        let Some(d) = self.direct.as_ref() else {
+            return;
+        };
+        let mut names = Vec::new();
+        self.rooms = d
+            .store
+            .conversation_list()
+            .into_iter()
+            .map(|c| {
+                for p in &c.participants {
+                    names.push((p.id.clone(), p.display_name.clone()));
+                }
+                Room {
+                    id: c.id.0.clone(),
+                    name: if c.end_to_end_encrypted {
+                        format!("{} 🔒", c.title)
+                    } else {
+                        c.title.clone()
+                    },
+                    last_ts: c.last_activity_ms,
+                    source: c.platform,
+                }
+            })
+            .collect();
+        for (id, name) in names {
+            if !name.is_empty() && name != id {
+                self.member_names.insert(id, name);
+            }
+        }
+        self.project_unread();
+        self.sort_rooms();
+    }
+
+    fn project_unread(&mut self) {
+        let Some(d) = self.direct.as_ref() else {
+            return;
+        };
+        self.unread = d
+            .store
+            .conversation_list()
+            .into_iter()
+            .filter(|c| c.unread_count > 0)
+            .map(|c| (c.id.0.clone(), c.unread_count))
+            .collect();
+    }
+
+    fn project_messages(&mut self, id: &ConversationId) {
+        let Some(d) = self.direct.as_ref() else {
+            return;
+        };
+        let msgs = d.store.messages(id);
+        for m in msgs.iter().filter(|m| !m.from_me) {
+            let p = &m.sender;
+            if !p.display_name.is_empty() && p.display_name != p.id {
+                self.member_names
+                    .insert(p.id.clone(), p.display_name.clone());
+            }
+        }
+        let events: Vec<MsgEvent> = msgs.iter().map(direct::to_msg_event).collect();
+        if let Some(latest) = events.last().map(|e| e.ts_ms) {
+            if let Some(r) = self.rooms.iter_mut().find(|r| r.id == id.0) {
+                r.last_ts = r.last_ts.max(latest);
+            }
+        }
+        self.messages.insert(id.0.clone(), events);
+        if self.current_room.as_deref() == Some(id.0.as_str()) {
+            self.scroll_from_bottom = 0;
+        }
+    }
+
     // --- Input editing (with readline shortcuts) ---
 
     pub fn handle_paste(&mut self, text: &str) {
@@ -743,6 +1044,33 @@ impl App {
     pub fn kill_to_start(&mut self) {
         self.input.drain(..self.cursor_byte);
         self.cursor_byte = 0;
+    }
+}
+
+fn connection_text(s: &ConnectionStatus) -> String {
+    match s {
+        ConnectionStatus::Disconnected => "Messenger: disconnected".into(),
+        ConnectionStatus::Connecting => "Connecting to Messenger…".into(),
+        ConnectionStatus::Connected => "Messenger connected".into(),
+        ConnectionStatus::Reconnecting { attempt } => {
+            format!("Messenger connection lost, reconnecting (attempt {attempt})…")
+        }
+        ConnectionStatus::AuthExpired => "Messenger needs you to sign in: quit, run \
+                                          `aio-messenger --direct login --replace`, then \
+                                          start again"
+            .into(),
+        ConnectionStatus::Failed(why) => format!("Messenger: {why}"),
+    }
+}
+
+fn direct_error_text(e: &AppError) -> String {
+    match e {
+        AppError::Protocol(why) => format!("Connector error: {why}"),
+        AppError::ConnectorExited => match direct::log_path() {
+            Some(p) => format!("Messenger connector stopped; its log is {}", p.display()),
+            None => "Messenger connector stopped".into(),
+        },
+        AppError::Core(why) => format!("Error: {why}"),
     }
 }
 
@@ -849,5 +1177,96 @@ mod tests {
         app.execute_input("/status".into(), true);
         assert!(app.status.contains("work-client · zero-disk"));
         assert!(app.status.contains("ephemeral"));
+    }
+
+    /// Direct mode end to end against a fake connector process: list, open, history,
+    /// send and its confirmation, a live message, and the refusals, with no Matrix thread.
+    #[cfg(unix)]
+    #[test]
+    fn direct_mode_against_a_fake_connector() {
+        use crate::connector::ConnectorHost;
+        use std::process::Stdio;
+        use std::time::{Duration, Instant};
+
+        const FULL: &str = r#"{"send_text":true,"send_attachment":false,"react":false,"full_history":true,"open_marks_read":false}"#;
+        const NONE: &str = r#"{"send_text":false,"send_attachment":false,"react":false,"full_history":false,"open_marks_read":false}"#;
+        let script = format!(
+            r#"echo '{{"v":1,"event":"hello","platform":"messenger","account":"100"}}'
+echo '{{"v":1,"event":"status","status":"connected"}}'
+echo '{{"v":1,"event":"conversations","conversations":[{{"id":"222","title":"Team","is_group":true,"last_activity_ms":20,"capabilities":{FULL}}},{{"id":"111","participants":[{{"id":"200","name":"Lan"}}],"e2ee":true,"last_activity_ms":10,"capabilities":{NONE}}}]}}'
+while IFS= read -r line; do
+  case "$line" in
+    *'"cmd":"load_history"'*'"222"'*) echo '{{"v":1,"event":"history","conversation":"222","reached_start":true,"messages":[{{"id":"mid.1","conversation":"222","sender":{{"id":"200","name":"Lan"}},"ts_ms":15,"content":{{"type":"text","text":"chào cả nhóm"}}}}]}}' ;;
+    *'"cmd":"load_history"'*) echo '{{"v":1,"event":"history","conversation":"111","reached_start":true,"messages":[]}}' ;;
+    *'"cmd":"send"'*) echo '{{"v":1,"event":"send_confirmed","conversation":"222","local":1,"id":"mid.2","ts_ms":30}}'
+                      echo '{{"v":1,"event":"received","message":{{"id":"mid.3","conversation":"222","sender":{{"id":"200","name":"Lan"}},"ts_ms":31,"content":{{"type":"text","text":"ok"}}}}}}' ;;
+    *'"cmd":"shutdown"'*) exit 0 ;;
+  esac
+done
+"#
+        );
+        let (tx, rx) = mpsc::channel();
+        let host = ConnectorHost::spawn("sh", &["-c".into(), script], Stdio::null(), tx).unwrap();
+        let session = Arc::new(SessionContext::new(
+            "direct:".into(),
+            direct::ME.into(),
+            SecretString::new(String::new()),
+            false,
+            false,
+        ));
+        let mut app = App::new_direct(
+            session,
+            true,
+            None,
+            PlatformFilter::All,
+            DEFAULT_INLINE_LINES,
+            Direct::with(Some(host), rx),
+        );
+        let wait = |app: &mut App, what: &str, done: &dyn Fn(&App) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !done(app) {
+                assert!(Instant::now() < deadline, "timed out waiting for {what}");
+                app.handle_events();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+
+        wait(&mut app, "the list", &|a| a.rooms.len() == 2);
+        assert_eq!(app.rooms[0].name, "Team", "most recent first");
+        assert_eq!(app.rooms[1].name, "Lan 🔒");
+        assert_eq!(app.current_room.as_deref(), Some("222"), "first chat opens itself");
+
+        wait(&mut app, "history", &|a| a.messages.get("222").is_some_and(|m| !m.is_empty()));
+        assert_eq!(app.messages["222"][0].body, "chào cả nhóm");
+        assert_eq!(app.member_names.get("200").map(String::as_str), Some("Lan"));
+
+        app.execute_input("chào".into(), false);
+        assert!(app.messages["222"].last().unwrap().body.ends_with("(sending…)"));
+        wait(&mut app, "the confirmation and the reply", &|a| a.messages["222"].len() == 3);
+        let bodies: Vec<&str> = app.messages["222"].iter().map(|m| m.body.as_str()).collect();
+        assert_eq!(bodies, ["chào cả nhóm", "chào", "ok"]);
+        assert_eq!(app.messages["222"][1].sender, direct::ME);
+
+        // Switching to the encrypted chat: read-only, and sending is refused locally.
+        app.select_index(1);
+        assert!(app.status.contains("End-to-end encrypted"), "{}", app.status);
+        app.execute_input("x".into(), false);
+        assert!(app.status.starts_with("Not sent:"), "{}", app.status);
+        assert!(app.messages.get("111").is_none_or(|m| m.is_empty()));
+
+        // Matrix-only commands are refused, and what follows /login is never echoed.
+        app.execute_input("/login c_user=1; xs=secret".into(), false);
+        assert!(!app.status.contains("secret"));
+        app.execute_input("/o".into(), false);
+        assert!(app.status.contains("not available in direct mode"));
+        app.execute_input("/status".into(), false);
+        assert!(app.status.contains("send.ack n=1"), "{}", app.status);
+        assert!(app.status.contains("startup.first_list n=1"), "{}", app.status);
+        assert!(app.status.contains("ui.incoming n=1"), "{}", app.status);
+
+        // Nothing went through the Matrix channel.
+        assert!(app.rx.try_recv().is_err());
+        assert!(app.frecency.contains_key("222"));
+        drop(app);
     }
 }

@@ -1,0 +1,419 @@
+//! `run`: the connector process. One gateway socket per connection, kept open; on loss it
+//! reconnects with backoff; on de-authorisation it reports `auth_expired` and stops trying.
+//!
+//! stdout carries protocol lines only. stderr carries short diagnostics: states, timings,
+//! counts and error kinds, never cookies, page config or message text.
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use messenger_client::gateway::{Gateway, GatewayError, Socket};
+use messenger_client::ls;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender, error::TryRecvError};
+
+use crate::engine::{Engine, Output};
+use crate::map;
+use crate::session::{self, Session};
+use crate::web::{PageState, Web};
+use crate::wire::{self, WireCommand, WireEvent, WireStatus};
+
+const MAX_COMMAND_LINE: usize = 1024 * 1024;
+/// How long the loop waits on the socket before looking at commands again.
+const POLL: Duration = Duration::from_millis(25);
+const BACKOFF_MAX: Duration = Duration::from_secs(60);
+
+macro_rules! diag {
+    ($($arg:tt)*) => { eprintln!("aio-messenger-connector: {}", format_args!($($arg)*)) };
+}
+
+fn wall_us() -> i64 {
+    chrono::Utc::now().timestamp_micros()
+}
+
+enum Exit {
+    Shutdown,
+    AuthExpired,
+    Lost(String),
+}
+
+enum ConnectError {
+    /// The session cannot be used without the user: signed out or a checkpoint.
+    NeedsUser(WireStatus, String),
+    Transient(String),
+}
+
+struct Io {
+    out: UnboundedSender<WireEvent>,
+    cmds: UnboundedReceiver<WireCommand>,
+}
+
+impl Io {
+    fn emit(&self, e: WireEvent) {
+        let _ = self.out.send(e);
+    }
+    fn emit_all(&self, out: Output) -> Vec<crate::engine::Task> {
+        for e in out.events {
+            self.emit(e);
+        }
+        out.tasks
+    }
+    fn status(&self, status: WireStatus, attempt: u32, detail: Option<String>) {
+        self.emit(WireEvent::Status {
+            status,
+            attempt,
+            detail,
+        });
+    }
+}
+
+pub async fn run(path: &Path) -> i32 {
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<WireEvent>();
+    let writer = tokio::spawn(async move {
+        let mut stdout = tokio::io::stdout();
+        while let Some(e) = out_rx.recv().await {
+            let mut line = wire::encode(&e);
+            line.push('\n');
+            if stdout.write_all(line.as_bytes()).await.is_err() || stdout.flush().await.is_err() {
+                // The host is gone.
+                std::process::exit(0);
+            }
+        }
+    });
+    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<WireCommand>();
+    tokio::spawn(read_commands(cmd_tx));
+    let mut io = Io {
+        out: out_tx,
+        cmds: cmd_rx,
+    };
+
+    let code = match session::load(path) {
+        Ok(s) => supervise(s, &mut io).await,
+        Err(e) => {
+            diag!("{e}");
+            io.emit(WireEvent::Hello {
+                platform: "messenger".into(),
+                account: "signed-out".into(),
+                display_name: None,
+            });
+            io.status(
+                WireStatus::AuthExpired,
+                0,
+                Some(format!("{e}. Sign in with: aio-messenger-connector login")),
+            );
+            idle(&mut io, &mut Engine::new(String::new())).await;
+            2
+        }
+    };
+    drop(io);
+    let _ = writer.await;
+    code
+}
+
+async fn read_commands(tx: UnboundedSender<WireCommand>) {
+    let mut stdin = BufReader::new(tokio::io::stdin());
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let mut too_long = false;
+        loop {
+            let buf = match stdin.fill_buf().await {
+                Ok(b) => b,
+                Err(_) => return drop(tx.send(WireCommand::Shutdown)),
+            };
+            if buf.is_empty() {
+                // EOF: the host closed our stdin.
+                return drop(tx.send(WireCommand::Shutdown));
+            }
+            let (chunk, done) = match buf.iter().position(|&b| b == b'\n') {
+                Some(i) => (&buf[..i], i + 1),
+                None => (buf, buf.len()),
+            };
+            if line.len() + chunk.len() > MAX_COMMAND_LINE {
+                too_long = true;
+            } else {
+                line.extend_from_slice(chunk);
+            }
+            let ended = done <= buf.len() && buf.get(done - 1) == Some(&b'\n');
+            stdin.consume(done);
+            if ended {
+                break;
+            }
+        }
+        if too_long {
+            diag!("dropped a command line over {MAX_COMMAND_LINE} bytes");
+            continue;
+        }
+        let Ok(text) = std::str::from_utf8(&line) else {
+            diag!("dropped a command line that is not UTF-8");
+            continue;
+        };
+        if text.trim().is_empty() {
+            continue;
+        }
+        match wire::decode(text) {
+            Ok(cmd) => {
+                if tx.send(cmd).is_err() {
+                    return;
+                }
+            }
+            Err(e) => diag!("{e}"),
+        }
+    }
+}
+
+async fn supervise(mut session: Session, io: &mut Io) -> i32 {
+    io.emit(WireEvent::Hello {
+        platform: "messenger".into(),
+        account: session.account.clone(),
+        display_name: None,
+    });
+    let web = match Web::new() {
+        Ok(w) => w,
+        Err(e) => {
+            io.status(WireStatus::Failed, 0, Some(e.to_string()));
+            return 1;
+        }
+    };
+    let mut engine = Engine::new(session.account.clone());
+    let mut attempt: u32 = 0;
+    loop {
+        if attempt == 0 {
+            io.status(WireStatus::Connecting, 0, None);
+        } else {
+            io.status(WireStatus::Reconnecting, attempt, None);
+        }
+        let started = Instant::now();
+        match connect(&web, &mut session, &mut engine).await {
+            Ok(mut socket) => {
+                io.emit(engine.conversations());
+                io.status(WireStatus::Connected, 0, None);
+                diag!(
+                    "connected in {} ms with {} conversations",
+                    started.elapsed().as_millis(),
+                    engine.dir.threads.len()
+                );
+                let tasks = io.emit_all(engine.on_connected(Instant::now(), wall_us() / 1000));
+                let exit = match send_tasks(&mut socket, tasks).await {
+                    Ok(()) => drive(&mut socket, &mut engine, io).await,
+                    Err(e) => exit_for(e),
+                };
+                io.emit_all(engine.on_disconnected());
+                match exit {
+                    Exit::Shutdown => {
+                        socket.close().await;
+                        io.status(WireStatus::Disconnected, 0, None);
+                        return 0;
+                    }
+                    Exit::AuthExpired => {
+                        io.status(
+                            WireStatus::AuthExpired,
+                            0,
+                            Some(
+                                "Messenger signed this session out. Sign in again with: \
+                                 aio-messenger-connector login --replace"
+                                    .into(),
+                            ),
+                        );
+                        idle(io, &mut engine).await;
+                        return 3;
+                    }
+                    Exit::Lost(why) => {
+                        diag!("connection lost: {why}");
+                        attempt = 1;
+                    }
+                }
+            }
+            Err(ConnectError::NeedsUser(status, detail)) => {
+                diag!("{detail}");
+                io.status(status, 0, Some(detail));
+                idle(io, &mut engine).await;
+                return 3;
+            }
+            Err(ConnectError::Transient(why)) => {
+                diag!("connect failed after {} ms: {why}", started.elapsed().as_millis());
+                attempt = attempt.saturating_add(1);
+                io.status(WireStatus::Reconnecting, attempt, Some(why));
+            }
+        }
+        if backoff(io, &mut engine, attempt).await {
+            io.status(WireStatus::Disconnected, 0, None);
+            return 0;
+        }
+    }
+}
+
+async fn connect(
+    web: &Web,
+    session: &mut Session,
+    engine: &mut Engine,
+) -> Result<Socket, ConnectError> {
+    let t = Instant::now();
+    let (state, config) = web
+        .home(&session.jar)
+        .await
+        .map_err(|e| ConnectError::Transient(e.to_string()))?;
+    let page_ms = t.elapsed().as_millis();
+    match state {
+        PageState::LoginRequired => {
+            return Err(ConnectError::NeedsUser(
+                WireStatus::AuthExpired,
+                "Messenger shows the sign-in page: the saved session expired. Sign in again \
+                 with: aio-messenger-connector login --replace"
+                    .into(),
+            ));
+        }
+        PageState::Checkpoint => {
+            return Err(ConnectError::NeedsUser(
+                WireStatus::Failed,
+                "Messenger wants a security check confirmed. Open messenger.com in your \
+                 browser, complete it there, then restart AIO."
+                    .into(),
+            ));
+        }
+        PageState::Blocked => {
+            return Err(ConnectError::Transient(
+                "Messenger refused the request; waiting before retrying".into(),
+            ));
+        }
+        PageState::Active | PageState::Unknown => {}
+    }
+    let config = config.ok_or_else(|| {
+        ConnectError::Transient("the Messenger page did not carry its client config".into())
+    })?;
+
+    let t = Instant::now();
+    let mut cursors = Vec::new();
+    for preloader in &config.preloaders {
+        let Ok(group) = u8::try_from(preloader.database) else {
+            continue;
+        };
+        if group != map::INBOX && group != map::ENCRYPTED {
+            continue;
+        }
+        let steps = web
+            .snapshot(&session.jar, &config, preloader)
+            .await
+            .map_err(|e| ConnectError::Transient(e.to_string()))?;
+        engine.snapshot(&steps, group);
+        match ls::sync_cursor(&steps) {
+            Some(c) => cursors.push(c),
+            None => diag!("snapshot of database {group} had no sync cursor"),
+        }
+    }
+    let snapshot_ms = t.elapsed().as_millis();
+    if !cursors.iter().any(|c| c.database == u32::from(map::INBOX)) {
+        return Err(ConnectError::Transient("no sync cursor for the inbox".into()));
+    }
+
+    let t = Instant::now();
+    let before = session.jar.to_json();
+    let mut socket = Socket::connect(&config, &mut session.jar)
+        .await
+        .map_err(|e| match e {
+            GatewayError::Deauth => ConnectError::NeedsUser(
+                WireStatus::AuthExpired,
+                "Messenger signed this session out. Sign in again with: \
+                 aio-messenger-connector login --replace"
+                    .into(),
+            ),
+            e => ConnectError::Transient(describe(&e)),
+        })?;
+    for c in &cursors {
+        socket
+            .open_sync(c.database, &c.next)
+            .await
+            .map_err(|e| ConnectError::Transient(describe(&e)))?;
+    }
+    diag!(
+        "page {page_ms} ms, snapshots {snapshot_ms} ms, gateway {} ms, sync streams {}",
+        t.elapsed().as_millis(),
+        cursors.len()
+    );
+    if session.jar.to_json() != before {
+        match session::save_rotation(session) {
+            Ok(()) => diag!("saved rotated cookies"),
+            Err(e) => diag!("rotated cookies not saved: {e}"),
+        }
+    }
+    Ok(socket)
+}
+
+fn describe(e: &GatewayError) -> String {
+    let s = e.to_string();
+    s.chars().take(200).collect()
+}
+
+fn exit_for(e: GatewayError) -> Exit {
+    match e {
+        GatewayError::Deauth => Exit::AuthExpired,
+        e => Exit::Lost(describe(&e)),
+    }
+}
+
+async fn send_tasks(socket: &mut Socket, tasks: Vec<crate::engine::Task>) -> Result<(), GatewayError> {
+    for t in tasks {
+        socket.send_task(t.label, &t.queue, t.payload).await?;
+    }
+    Ok(())
+}
+
+async fn drive(socket: &mut Socket, engine: &mut Engine, io: &mut Io) -> Exit {
+    loop {
+        loop {
+            let cmd = match io.cmds.try_recv() {
+                Ok(WireCommand::Shutdown) | Err(TryRecvError::Disconnected) => return Exit::Shutdown,
+                Ok(cmd) => cmd,
+                Err(TryRecvError::Empty) => break,
+            };
+            let tasks = io.emit_all(engine.on_command(cmd, Instant::now(), wall_us()));
+            if let Err(e) = send_tasks(socket, tasks).await {
+                return exit_for(e);
+            }
+        }
+        let now = Instant::now();
+        let deadline = engine
+            .next_deadline()
+            .map_or(now + POLL, |d| d.min(now + POLL));
+        let out = match socket
+            .next_event(tokio::time::Instant::from_std(deadline))
+            .await
+        {
+            Ok(Some(event)) => engine.on_event(event, Instant::now(), wall_us() / 1000),
+            Ok(None) => engine.tick(Instant::now(), wall_us() / 1000),
+            Err(e) => return exit_for(e),
+        };
+        let tasks = io.emit_all(out);
+        if let Err(e) = send_tasks(socket, tasks).await {
+            return exit_for(e);
+        }
+    }
+}
+
+/// Waits before the next attempt while still answering AIO. True on shutdown.
+async fn backoff(io: &mut Io, engine: &mut Engine, attempt: u32) -> bool {
+    let secs = 1u64 << attempt.saturating_sub(1).min(6);
+    let wait = Duration::from_secs(secs).min(BACKOFF_MAX);
+    let until = tokio::time::Instant::now() + wait;
+    loop {
+        tokio::select! {
+            () = tokio::time::sleep_until(until) => return false,
+            cmd = io.cmds.recv() => match cmd {
+                None | Some(WireCommand::Shutdown) => return true,
+                Some(cmd) => {
+                    io.emit_all(engine.on_command(cmd, Instant::now(), wall_us()));
+                }
+            }
+        }
+    }
+}
+
+/// Signed out or stopped: answer from what is known until AIO shuts the connector down.
+async fn idle(io: &mut Io, engine: &mut Engine) {
+    while let Some(cmd) = io.cmds.recv().await {
+        if cmd == WireCommand::Shutdown {
+            return;
+        }
+        io.emit_all(engine.on_command(cmd, Instant::now(), wall_us()));
+    }
+}

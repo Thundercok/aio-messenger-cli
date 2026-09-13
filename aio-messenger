@@ -18,6 +18,32 @@ if [[ "${1:-}" == "--stop" ]]; then
   exit 0
 fi
 
+# Direct mode: Messenger through the AGPL connector process. No Synapse, bridge, iamb
+# token or port 8008 is used or checked. `--direct login` and `--direct check` go to the
+# connector; anything else after --direct goes to the TUI.
+if [[ "${1:-}" == "--direct" ]]; then
+  CONNECTOR_DIR="$ROOT/connectors/messenger"
+  CONNECTOR_BIN="$CONNECTOR_DIR/target/release/aio-messenger-connector"
+  if [[ ! -x "$CONNECTOR_BIN" || ! -x "$TUI_BIN" ]] && ! command -v cargo >/dev/null 2>&1; then
+    echo "aio-messenger: cargo is needed to build the TUI and the Messenger connector" >&2
+    exit 1
+  fi
+  if [[ ! -x "$CONNECTOR_BIN" ]]; then
+    # The connector pins its protocol crate by git revision; git's own client fetches it.
+    CARGO_NET_GIT_FETCH_WITH_CLI=true cargo build --release --manifest-path "$CONNECTOR_DIR/Cargo.toml"
+  fi
+  case "${2:-}" in
+    login|check|path)
+      exec "$CONNECTOR_BIN" "${@:2}"
+      ;;
+  esac
+  if [[ ! -x "$TUI_BIN" ]]; then
+    cargo build --release --manifest-path "$ROOT/tui/Cargo.toml"
+  fi
+  export AIO_MESSENGER_CONNECTOR="$CONNECTOR_BIN"
+  exec "$TUI_BIN" "$@"
+fi
+
 # Fail early with a clear message if a local piece is missing (see README, Setup).
 missing=()
 [[ -x "$BRIDGE/synapse-venv/bin/python" ]] || missing+=("bridge/synapse-venv (Synapse virtualenv)")

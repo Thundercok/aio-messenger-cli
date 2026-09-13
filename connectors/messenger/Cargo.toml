@@ -1,0 +1,31 @@
+# AIO's Messenger connector. A separate program, licensed AGPL-3.0-only because it links
+# messenger-client (AGPL-3.0-only, ported from mautrix-meta). AIO core does not link it: the
+# two talk over stdin/stdout (see tui/src/connector.rs and docs/connector-protocol.md).
+[package]
+name = "aio-messenger-connector"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "AGPL-3.0-only"
+publish = false
+description = "Messenger connector process for AIO Messenger"
+
+[[bin]]
+name = "aio-messenger-connector"
+path = "src/main.rs"
+
+# Not a member of any other workspace.
+[workspace]
+
+[dependencies]
+anyhow = "1"
+chrono = "0.4.45"
+futures-util = "0.3.34"
+# Same commit line as Beirun/messenger-cli's pin (4dc955e); a9f52ba changes only the
+# whatsapp-client rev, because the rev 4dc955e pins (11e758d) no longer exists upstream.
+messenger-client = { git = "https://github.com/rgryta/messenger-sync", rev = "a9f52ba17fb887c078a298cd491dcab1d182401f" }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time", "io-util", "io-std", "sync"] }
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect"] }

@@ -1,0 +1,111 @@
+//! aio-messenger-connector: AIO Messenger's connector for a personal Messenger account.
+//! AGPL-3.0-only (see LICENSE and README.md). It runs as its own process; AIO talks to it
+//! over stdin/stdout and never links it.
+
+mod engine;
+mod login;
+mod map;
+mod run;
+mod session;
+mod web;
+mod wire;
+
+use std::path::PathBuf;
+
+const USAGE: &str = "\
+usage: aio-messenger-connector [--session PATH] <command>
+
+commands:
+  run               speak the AIO connector protocol on stdin/stdout (AIO starts this)
+  login [--replace] open Chrome, sign in by hand, save the session
+  check             report whether the saved session is signed in
+  path              print where the session is kept
+
+The session file defaults to $AIO_MESSENGER_SESSION, else
+$XDG_CONFIG_HOME/aio/messenger/session.json (~/.config/... without XDG_CONFIG_HOME).";
+
+#[tokio::main]
+async fn main() {
+    std::process::exit(real_main().await);
+}
+
+async fn real_main() -> i32 {
+    let mut args = std::env::args().skip(1);
+    let mut session: Option<PathBuf> = None;
+    let mut command: Option<String> = None;
+    let mut replace = false;
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--session" => session = args.next().map(PathBuf::from),
+            "--replace" => replace = true,
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                return 0;
+            }
+            "--version" => {
+                println!("aio-messenger-connector {}", env!("CARGO_PKG_VERSION"));
+                return 0;
+            }
+            c if command.is_none() && !c.starts_with('-') => command = Some(c.to_owned()),
+            other => {
+                eprintln!("unknown argument {other:?}\n\n{USAGE}");
+                return 64;
+            }
+        }
+    }
+    let Some(path) = session.or_else(session::default_path) else {
+        eprintln!("cannot tell where to keep the session: HOME is not set");
+        return 1;
+    };
+    match command.as_deref() {
+        Some("run") => run::run(&path).await,
+        Some("login") => match login::run(&path, replace).await {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("login failed: {e:#}");
+                1
+            }
+        },
+        Some("check") => check(&path).await,
+        Some("path") => {
+            println!("{}", path.display());
+            0
+        }
+        _ => {
+            eprintln!("{USAGE}");
+            64
+        }
+    }
+}
+
+async fn check(path: &std::path::Path) -> i32 {
+    let s = match session::load(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let web = match web::Web::new() {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("{e:#}");
+            return 1;
+        }
+    };
+    match web.home(&s.jar).await {
+        Ok((state, config)) => {
+            println!(
+                "account {}: {:?}{}",
+                s.account,
+                state,
+                if config.is_some() { " (client config found)" } else { "" }
+            );
+            i32::from(state != web::PageState::Active)
+        }
+        Err(e) => {
+            eprintln!("{e:#}");
+            1
+        }
+    }
+}

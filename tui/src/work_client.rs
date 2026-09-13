@@ -133,6 +133,8 @@ pub struct CliOptions {
     pub allow_remote_https: bool,
     pub initial_chat: Option<String>,
     pub show_help: bool,
+    /// Talk to Messenger through the local connector process, with no Matrix at all.
+    pub direct: bool,
 }
 
 pub fn usage_text() -> &'static str {
@@ -145,6 +147,9 @@ pub fn usage_text() -> &'static str {
            --login-user <USER>            Username for ephemeral Matrix password login (work mode)\n\
            --logout-on-exit               Revoke Matrix session via /logout on exit\n\
            --allow-remote-https           Allow non-loopback https:// homeserver in work mode\n\
+           --direct                       Messenger through the local connector: no Matrix,\n\
+                                          Synapse, bridge or token (AIO_MESSENGER_CONNECTOR\n\
+                                          names the connector binary)\n\
        -s, --sidebar, --full              Start in fullscreen sidebar mode\n\
        -z, --zen, --inline                Start in compact inline mode\n\
        -l, --lines <N>                    Inline dock height in lines (6-24, default 10)\n\
@@ -207,6 +212,7 @@ where
     let mut logout_on_exit = false;
     let mut allow_remote_https = false;
     let mut show_help = false;
+    let mut direct = false;
     let mut query_parts: Vec<String> = Vec::new();
 
     let mut iter = args.into_iter().map(|s| s.as_ref().to_string());
@@ -231,6 +237,7 @@ where
             "--zen" | "-z" | "--inline" => sidebar_override = Some(false),
             "--logout-on-exit" => logout_on_exit = true,
             "--allow-remote-https" => allow_remote_https = true,
+            "--direct" => direct = true,
             "--lines" | "-l" => {
                 let v = iter
                     .next()
@@ -286,7 +293,14 @@ where
         }
     }
 
-    if !show_help {
+    if direct && work_client {
+        return Err(
+            "--direct cannot be combined with --work-client: the connector keeps its \
+             session on disk"
+                .into(),
+        );
+    }
+    if !show_help && !direct {
         homeserver = validate_homeserver_url(&homeserver, work_client, allow_remote_https)?;
     }
 
@@ -311,6 +325,7 @@ where
         allow_remote_https,
         initial_chat,
         show_help,
+        direct,
     })
 }
 
@@ -995,5 +1010,16 @@ mod tests {
         assert_eq!(rc, 0);
         assert_eq!(cur.rlim_cur, 0);
         assert_eq!(cur.rlim_max, 0);
+    }
+
+    #[test]
+    fn cli_direct_flag() {
+        let o = parse_cli_args(["--direct", "team"], None, None, None).unwrap();
+        assert!(o.direct && !o.work_client);
+        assert_eq!(o.initial_chat.as_deref(), Some("team"));
+        // A homeserver that would fail validation does not matter in direct mode.
+        assert!(parse_cli_args(["--direct"], Some("http://example.com"), None, None).is_ok());
+        assert!(parse_cli_args(["--direct", "-w"], None, None, None).is_err());
+        assert!(!parse_cli_args(Vec::<String>::new(), None, None, None).unwrap().direct);
     }
 }
