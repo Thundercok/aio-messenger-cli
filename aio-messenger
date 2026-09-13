@@ -11,6 +11,8 @@ export no_proxy="127.0.0.1,localhost"
 if [[ "${1:-}" == "--stop" ]]; then
   pkill -f "mautrix-meta -c" 2>/dev/null || true
   pkill -f "mautrix-imessage -c" 2>/dev/null || true
+  pkill -f "mautrix-zalo -c" 2>/dev/null || true
+  pkill -f "bridge/zalo/sidecar/server.js" 2>/dev/null || true
   pkill -f "synapse.app.homeserver" 2>/dev/null || true
   echo "stopped"
   exit 0
@@ -50,12 +52,46 @@ fi
 
 if ! pgrep -f "mautrix-meta -c" >/dev/null 2>&1; then
   nohup "$BRIDGE/bin/mautrix-meta" -c "$BRIDGE/meta/config.yaml" >"$BRIDGE/meta/stdout.log" 2>&1 &
-  sleep 2
+  sleep 1
 fi
 
 if [[ -x "$BRIDGE/bin/mautrix-imessage" ]] && ! pgrep -f "mautrix-imessage -c" >/dev/null 2>&1; then
   (cd "$BRIDGE/imessage" && nohup "$BRIDGE/bin/mautrix-imessage" -c config.yaml >"$BRIDGE/imessage/stdout.log" 2>&1 &)
-  sleep 2
+  sleep 1
+fi
+
+zalo_sidecar_ready() {
+  local tok_file="$BRIDGE/zalo/state/sidecar.token"
+  [[ -r "$tok_file" ]] || return 1
+  local tok
+  tok=$(<"$tok_file")
+  tok="${tok//$'\n'/}"
+  [[ -n "$tok" ]] || return 1
+  printf 'header = "Authorization: Bearer %s"\n' "$tok" \
+    | curl -sf --noproxy '*' -K - http://127.0.0.1:29341/status >/dev/null 2>&1
+}
+
+if [[ -f "$BRIDGE/zalo/sidecar/server.js" ]] && command -v node >/dev/null 2>&1; then
+  if ! zalo_sidecar_ready; then
+    nohup node "$BRIDGE/zalo/sidecar/server.js" >"$BRIDGE/zalo/sidecar.log" 2>&1 &
+    for _ in {1..20}; do
+      if zalo_sidecar_ready; then
+        break
+      fi
+      sleep 0.25
+    done
+  fi
+fi
+
+if [[ -x "$BRIDGE/bin/mautrix-zalo" ]] && [[ -f "$BRIDGE/zalo/config.yaml" ]]; then
+  if ! pgrep -f "mautrix-zalo -c" >/dev/null 2>&1; then
+    (cd "$BRIDGE/zalo" && nohup "$BRIDGE/bin/mautrix-zalo" -c config.yaml >"$BRIDGE/zalo/stdout.log" 2>&1 &)
+    sleep 1
+  fi
+fi
+
+if [[ "${1:-}" == "--services-only" ]]; then
+  exit 0
 fi
 
 if [[ ! -x "$TUI_BIN" ]]; then
