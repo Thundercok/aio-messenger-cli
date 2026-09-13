@@ -17,8 +17,9 @@ if [[ "${1:-}" == "--stop" ]]; then
 fi
 
 if ! curl -sf --noproxy '*' http://127.0.0.1:8008/_matrix/client/versions >/dev/null 2>&1; then
-  nohup "$BRIDGE/synapse-venv/bin/python" -m synapse.app.homeserver \
-    -c "$BRIDGE/synapse/homeserver.yaml" >"$BRIDGE/synapse/stdout.log" 2>&1 &
+  # Run from bridge/synapse: the log config's file name is relative.
+  (cd "$BRIDGE/synapse" && nohup "$BRIDGE/synapse-venv/bin/python" -m synapse.app.homeserver \
+    -c "$BRIDGE/synapse/homeserver.yaml" >"$BRIDGE/synapse/stdout.log" 2>&1 &)
 
   ready=0
   for _ in {1..40}; do
