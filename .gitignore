@@ -14,6 +14,8 @@ tui/target/
 
 # Bridge binaries, runtime data, logs & secrets
 bridge/bin/
+bridge/imessage-src/
+bridge/imessage/
 bridge/synapse/data/
 bridge/synapse/homeserver.yaml
 bridge/synapse/*.key
@@ -25,4 +27,6 @@ bridge/iamb-config/
 *.db-*
 *.db.bak
 *.log
+*.log.*
 *.pid
+bridge/meta/login_room_id
