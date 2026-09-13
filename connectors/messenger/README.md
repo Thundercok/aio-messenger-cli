@@ -78,6 +78,7 @@ blocks WebSocket upgrades.
 | Feature | Group chats | 1:1 chats (end-to-end encrypted) |
 |---|---|---|
 | Conversation list | Yes, from the page snapshot | Listed, marked 🔒 |
+| Unnamed groups | Named after up to 3 other members (`Lan, Minh, Tú +2`), or `Group (N members)` while no names are known | |
 | History | Yes, in pages (`/older` in the TUI) | **No**: the gateway returns none |
 | Live messages | Yes, on one long-lived gateway connection | **No** |
 | Send text | Yes, confirmed when the echo arrives (15 s timeout) | **No**: refused before sending |
