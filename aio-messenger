@@ -1,0 +1,51 @@
+#!/bin/zsh
+set -euo pipefail
+
+ROOT="${0:A:h}"
+BRIDGE="$ROOT/bridge"
+TUI_BIN="$ROOT/tui/target/release/messenger-tui"
+
+export NO_PROXY="127.0.0.1,localhost"
+export no_proxy="127.0.0.1,localhost"
+
+if [[ "${1:-}" == "--stop" ]]; then
+  pkill -f "mautrix-meta -c" 2>/dev/null || true
+  pkill -f "mautrix-imessage -c" 2>/dev/null || true
+  pkill -f "synapse.app.homeserver" 2>/dev/null || true
+  echo "stopped"
+  exit 0
+fi
+
+if ! curl -sf --noproxy '*' http://127.0.0.1:8008/_matrix/client/versions >/dev/null 2>&1; then
+  nohup "$BRIDGE/synapse-venv/bin/python" -m synapse.app.homeserver \
+    -c "$BRIDGE/synapse/homeserver.yaml" >"$BRIDGE/synapse/stdout.log" 2>&1 &
+
+  ready=0
+  for _ in {1..40}; do
+    if curl -sf --noproxy '*' http://127.0.0.1:8008/_matrix/client/versions >/dev/null 2>&1; then
+      ready=1
+      break
+    fi
+    sleep 0.5
+  done
+  if [[ "$ready" -ne 1 ]]; then
+    echo "Synapse failed to start; see $BRIDGE/synapse/stdout.log" >&2
+    exit 1
+  fi
+fi
+
+if ! pgrep -f "mautrix-meta -c" >/dev/null 2>&1; then
+  nohup "$BRIDGE/bin/mautrix-meta" -c "$BRIDGE/meta/config.yaml" >"$BRIDGE/meta/stdout.log" 2>&1 &
+  sleep 2
+fi
+
+if [[ -x "$BRIDGE/bin/mautrix-imessage" ]] && ! pgrep -f "mautrix-imessage -c" >/dev/null 2>&1; then
+  (cd "$BRIDGE/imessage" && nohup "$BRIDGE/bin/mautrix-imessage" -c config.yaml >"$BRIDGE/imessage/stdout.log" 2>&1 &)
+  sleep 2
+fi
+
+if [[ ! -x "$TUI_BIN" ]]; then
+  cargo build --release --manifest-path "$ROOT/tui/Cargo.toml"
+fi
+
+"$TUI_BIN" "$@"

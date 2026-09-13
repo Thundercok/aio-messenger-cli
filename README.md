@@ -12,10 +12,19 @@ A terminal-first Messenger client and local Matrix/Meta bridge. The repository k
 
 The TUI clients communicate with the local Synapse instance; bridge setup and launcher scripts live separately under `bridge/`.
 
+## Usage
+
+```bash
+./aio-messenger          # start Synapse, mautrix-meta, then the Rust TUI
+./aio-messenger --stop   # stop the background services
+python3 bridge/meta_login.py   # log the bridge in to Messenger (paste cookies)
+```
+
 ## Repository layout
 
 ```text
 aio-messenger-cli/
+├── aio-messenger  # launcher for the services and the TUI
 ├── tui/       # Rust and Python terminal clients
 └── bridge/    # Local Synapse + mautrix-meta setup and launchers
 ```
