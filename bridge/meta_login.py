@@ -15,6 +15,8 @@ import os
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -29,25 +31,47 @@ SESSION = os.path.expanduser(
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
+class LoginError(Exception):
+    def __init__(self, msg, code=None):
+        super().__init__(msg)
+        self.code = code  # HTTP status, if any
+
+
+def q(s):
+    """Percent-encode a room or event id for a URL path."""
+    return urllib.parse.quote(s, safe="")
+
+
+def token():
+    try:
+        with open(SESSION) as f:
+            return json.load(f)["access_token"]
+    except (OSError, ValueError, KeyError):
+        raise LoginError(f"no Matrix session at {SESSION}; log in once with the TUI first")
+
+
 def api(method, path, body=None):
-    with open(SESSION) as f:
-        token = json.load(f)["access_token"]
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(HS + path, data=data, method=method)
-    req.add_header("Authorization", "Bearer " + token)
+    req.add_header("Authorization", "Bearer " + token())
     req.add_header("Content-Type", "application/json")
-    with opener.open(req, timeout=20) as r:
-        return json.loads(r.read() or b"{}")
+    try:
+        with opener.open(req, timeout=20) as r:
+            return json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        raise LoginError(f"{method} {path.split('?')[0]}: HTTP {e.code} {e.read()[:200].decode(errors='replace')}", e.code)
+    except urllib.error.URLError as e:
+        raise LoginError(f"cannot reach Synapse at {HS} ({e.reason}); start ./aio-messenger first")
 
 
 def send(room, text):
     txn = uuid.uuid4().hex
-    path = f"/_matrix/client/v3/rooms/{room}/send/m.room.message/{txn}"
+    path = f"/_matrix/client/v3/rooms/{q(room)}/send/m.room.message/{txn}"
     return api("PUT", path, {"msgtype": "m.text", "body": text})["event_id"]
 
 
 def recent(room, limit=4):
-    path = f"/_matrix/client/v3/rooms/{room}/messages?dir=b&limit={limit}"
+    path = f"/_matrix/client/v3/rooms/{q(room)}/messages?dir=b&limit={limit}"
     chunk = api("GET", path)["chunk"]
     return [e for e in reversed(chunk) if e.get("type") == "m.room.message"]
 
@@ -57,7 +81,13 @@ def get_room():
         with open(ROOM_FILE) as f:
             room = f.read().strip()
         if room:
-            return room
+            try:
+                recent(room, 1)  # still joined?
+                return room
+            except LoginError as e:
+                if e.code not in (403, 404):
+                    raise
+                print("Saved login room is gone; making a new one.")
     room = api(
         "POST",
         "/_matrix/client/v3/createRoom",
@@ -108,7 +138,7 @@ def main():
     txn = uuid.uuid4().hex
     api(
         "PUT",
-        f"/_matrix/client/v3/rooms/{room}/redact/{event_id}/{txn}",
+        f"/_matrix/client/v3/rooms/{q(room)}/redact/{q(event_id)}/{txn}",
         {"reason": "login cookies"},
     )
     print("Cookies sent and redacted from chat.")
@@ -116,4 +146,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except LoginError as e:
+        sys.exit(f"meta_login: {e}")
+    except KeyboardInterrupt:
+        sys.exit(130)
