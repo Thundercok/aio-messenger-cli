@@ -1,0 +1,17 @@
+{
+  "name": "zalo-sidecar",
+  "version": "1.0.0",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "description": "Local HTTP wrapper around zca-js for the Zalo bridge",
+  "dependencies": {
+    "zca-js": "2.1.2"
+  },
+  "private": true
+}
