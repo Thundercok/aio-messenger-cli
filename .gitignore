@@ -1,0 +1,28 @@
+# OS & Editors
+.DS_Store
+*.swp
+*.swo
+
+# Python
+.venv/
+synapse-venv/
+__pycache__/
+*.py[cod]
+
+# Rust
+tui/target/
+
+# Bridge binaries, runtime data, logs & secrets
+bridge/bin/
+bridge/synapse/data/
+bridge/synapse/homeserver.yaml
+bridge/synapse/*.key
+bridge/meta/config.yaml
+bridge/meta/registration.yaml
+bridge/meta/logs/
+bridge/iamb-config/
+*.db
+*.db-*
+*.db.bak
+*.log
+*.pid
