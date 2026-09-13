@@ -76,6 +76,12 @@ pub struct WireMessage {
     pub from_me: bool,
     pub ts_ms: i64,
     pub content: WireContent,
+    /// The message this one answers, when it is a reply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
+    /// The text was edited after sending; `content` holds the current text.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub edited: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,6 +137,14 @@ pub enum WireEvent {
         local: u64,
         error: String,
     },
+    /// Someone reacted to a message. One reaction per person per message: a new one
+    /// replaces theirs.
+    Reaction {
+        conversation: String,
+        message: String,
+        actor: String,
+        emoji: String,
+    },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -148,6 +162,8 @@ pub enum WireCommand {
         local: u64,
         content: WireContent,
     },
+    /// Older conversations than the ones listed; they arrive as `conversation_updated`.
+    LoadMoreConversations,
     Shutdown,
 }
 
@@ -281,6 +297,8 @@ pub mod sample {
                         content: WireContent::Text {
                             text: "chào cả nhóm".into(),
                         },
+                        reply_to: None,
+                        edited: false,
                     },
                     WireMessage {
                         id: "mid.2".into(),
@@ -295,6 +313,8 @@ pub mod sample {
                             remote_ref: Some("https://cdn.example/att1".into()),
                             path: None,
                         }),
+                        reply_to: None,
+                        edited: false,
                     },
                 ],
                 reached_start: false,
@@ -309,6 +329,8 @@ pub mod sample {
                     content: WireContent::Unsupported {
                         kind: "share".into(),
                     },
+                    reply_to: None,
+                    edited: false,
                 },
             },
             WireEvent::SendConfirmed {
@@ -331,6 +353,29 @@ pub mod sample {
                 status: WireStatus::AuthExpired,
                 attempt: 0,
                 detail: Some("Messenger signed this session out.".into()),
+            },
+            WireEvent::Received {
+                message: WireMessage {
+                    id: "mid.1".into(),
+                    conversation: "222".into(),
+                    sender: WireParticipant {
+                        id: "200".into(),
+                        name: Some("Lan".into()),
+                    },
+                    from_me: false,
+                    ts_ms: 1_765_000_000_001,
+                    content: WireContent::Text {
+                        text: "chào cả nhóm!".into(),
+                    },
+                    reply_to: Some("mid.0".into()),
+                    edited: true,
+                },
+            },
+            WireEvent::Reaction {
+                conversation: "222".into(),
+                message: "mid.1".into(),
+                actor: "100".into(),
+                emoji: "❤".into(),
             },
         ]
     }

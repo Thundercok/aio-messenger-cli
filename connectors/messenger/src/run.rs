@@ -22,6 +22,24 @@ const MAX_COMMAND_LINE: usize = 1024 * 1024;
 /// How long the loop waits on the socket before looking at commands again.
 const POLL: Duration = Duration::from_millis(25);
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
+/// A connection that ends sooner than this counts as a failed attempt, so a socket that
+/// keeps dropping right after connecting backs off instead of reconnecting every second.
+const STABLE_AFTER: Duration = Duration::from_secs(30);
+
+/// The attempt number after a connection that was up for `lasted`.
+pub fn attempt_after_loss(previous: u32, lasted: Duration) -> u32 {
+    if lasted >= STABLE_AFTER {
+        1
+    } else {
+        previous.saturating_add(1).max(1)
+    }
+}
+
+/// How long to wait before attempt `attempt`: 1, 2, 4 … 60 s.
+pub fn backoff_for(attempt: u32) -> Duration {
+    let secs = 1u64 << attempt.saturating_sub(1).min(6);
+    Duration::from_secs(secs).min(BACKOFF_MAX)
+}
 
 macro_rules! diag {
     ($($arg:tt)*) => { eprintln!("aio-messenger-connector: {}", format_args!($($arg)*)) };
@@ -193,6 +211,7 @@ async fn supervise(mut session: Session, io: &mut Io) -> i32 {
                     started.elapsed().as_millis(),
                     engine.dir.threads.len()
                 );
+                let up_since = Instant::now();
                 let tasks = io.emit_all(engine.on_connected(Instant::now(), wall_us() / 1000));
                 let exit = match send_tasks(&mut socket, tasks).await {
                     Ok(()) => drive(&mut socket, &mut engine, io).await,
@@ -219,8 +238,9 @@ async fn supervise(mut session: Session, io: &mut Io) -> i32 {
                         return 3;
                     }
                     Exit::Lost(why) => {
-                        diag!("connection lost: {why}");
-                        attempt = 1;
+                        let lasted = up_since.elapsed();
+                        diag!("connection lost after {} s: {why}", lasted.as_secs());
+                        attempt = attempt_after_loss(attempt, lasted);
                     }
                 }
             }
@@ -393,8 +413,7 @@ async fn drive(socket: &mut Socket, engine: &mut Engine, io: &mut Io) -> Exit {
 
 /// Waits before the next attempt while still answering AIO. True on shutdown.
 async fn backoff(io: &mut Io, engine: &mut Engine, attempt: u32) -> bool {
-    let secs = 1u64 << attempt.saturating_sub(1).min(6);
-    let wait = Duration::from_secs(secs).min(BACKOFF_MAX);
+    let wait = backoff_for(attempt);
     let until = tokio::time::Instant::now() + wait;
     loop {
         tokio::select! {
@@ -411,10 +430,31 @@ async fn backoff(io: &mut Io, engine: &mut Engine, attempt: u32) -> bool {
 
 /// Signed out or stopped: answer from what is known until AIO shuts the connector down.
 async fn idle(io: &mut Io, engine: &mut Engine) {
+    io.emit_all(engine.close());
     while let Some(cmd) = io.cmds.recv().await {
         if cmd == WireCommand::Shutdown {
             return;
         }
         io.emit_all(engine.on_command(cmd, Instant::now(), wall_us()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_connection_that_keeps_dropping_backs_off() {
+        // Up for a minute: the next attempt starts again at 1 s.
+        assert_eq!(attempt_after_loss(5, Duration::from_secs(60)), 1);
+        // Dropped right after connecting, again and again: the wait grows.
+        let mut a = 0;
+        for _ in 0..4 {
+            a = attempt_after_loss(a, Duration::from_secs(2));
+        }
+        assert_eq!(a, 4);
+        assert_eq!(backoff_for(a), Duration::from_secs(8));
+        assert_eq!(backoff_for(1), Duration::from_secs(1));
+        assert_eq!(backoff_for(40), BACKOFF_MAX);
     }
 }

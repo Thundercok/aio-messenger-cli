@@ -136,13 +136,17 @@ impl Directory {
                 changed.push(key);
             }
         }
-        // An unnamed group's name comes from its members, so a new member or a member's
-        // name arriving after the thread changes what the host shows.
+        // An unnamed group's name comes from its members and a direct chat's from its
+        // peer, so a new member or a name arriving after the thread changes what the host
+        // shows.
         let mut later: Vec<String> = self
             .threads
             .values()
-            .filter(|t| t.title.is_none() && t.is_group(self))
+            .filter(|t| t.title.is_none())
             .filter(|t| {
+                if !t.is_group(self) {
+                    return self.peers.get(&t.key).is_some_and(|p| renamed.contains(p));
+                }
                 joined.contains(&t.key)
                     || self
                         .members
@@ -289,6 +293,20 @@ fn group_title(others: &[WireParticipant], members: usize) -> Option<String> {
     Some(title)
 }
 
+/// Reactions in a batch of calls, as wire events.
+pub fn reactions(calls: &[&[Value]]) -> Vec<crate::wire::WireEvent> {
+    calls
+        .iter()
+        .filter_map(|op| ops::reaction(op))
+        .map(|r| crate::wire::WireEvent::Reaction {
+            conversation: r.thread_key,
+            message: r.message_id,
+            actor: r.actor_id,
+            emoji: r.emoji,
+        })
+        .collect()
+}
+
 fn boxed(v: &Value) -> Option<&str> {
     match v.as_array()?.as_slice() {
         [tag, Value::String(s)] if tag.as_u64() == Some(19) => Some(s),
@@ -317,6 +335,39 @@ fn media_kind(mime: Option<&str>) -> &'static str {
     }
 }
 
+fn media_label(a: &ops::Attachment) -> &'static str {
+    if a.kind == "xma" {
+        return "link";
+    }
+    match media_kind(a.mime_type.as_deref()) {
+        "image" => "image",
+        "video" => "video",
+        "audio" => "voice message",
+        _ => "file",
+    }
+}
+
+/// "[+ image]", "[+ 2 images]", "[+ image, file]": what a message carries besides what
+/// `content` shows.
+fn attachment_note(atts: &[&ops::Attachment]) -> Option<String> {
+    if atts.is_empty() {
+        return None;
+    }
+    let mut kinds: Vec<(&str, usize)> = Vec::new();
+    for a in atts {
+        let label = media_label(a);
+        match kinds.iter_mut().find(|(k, _)| *k == label) {
+            Some((_, n)) => *n += 1,
+            None => kinds.push((label, 1)),
+        }
+    }
+    let parts: Vec<String> = kinds
+        .into_iter()
+        .map(|(k, n)| if n == 1 { k.to_owned() } else { format!("{n} {k}s") })
+        .collect();
+    Some(format!("[+ {}]", parts.join(", ")))
+}
+
 fn content(text: Option<String>, attachments: &[ops::Attachment], unsent: bool) -> WireContent {
     if unsent {
         return WireContent::Unsupported {
@@ -324,7 +375,15 @@ fn content(text: Option<String>, attachments: &[ops::Attachment], unsent: bool) 
         };
     }
     if let Some(text) = text.filter(|t| !t.is_empty()) {
-        return WireContent::Text { text };
+        // Text with attachments: the text, and a note so the attachments are not silently
+        // lost from view.
+        let all: Vec<&ops::Attachment> = attachments.iter().collect();
+        return WireContent::Text {
+            text: match attachment_note(&all) {
+                Some(note) => format!("{text}\n{note}"),
+                None => text,
+            },
+        };
     }
     let Some(a) = attachments.first() else {
         return WireContent::Unsupported {
@@ -337,8 +396,13 @@ fn content(text: Option<String>, attachments: &[ops::Attachment], unsent: bool) 
             kind: "share".into(),
         };
     }
+    let rest: Vec<&ops::Attachment> = attachments[1..].iter().collect();
+    let base = a.attachment_id.clone().unwrap_or_else(|| "attachment".into());
     let media = WireMedia {
-        name: a.attachment_id.clone().unwrap_or_else(|| "attachment".into()),
+        name: match attachment_note(&rest) {
+            Some(note) => format!("{base} {note}"),
+            None => base,
+        },
         mime: a
             .mime_type
             .clone()
@@ -386,6 +450,8 @@ pub fn messages(
             conversation: m.thread_key,
             ts_ms: m.ts_ms,
             id: m.message_id,
+            reply_to: m.reply_to_id,
+            edited: false,
         };
         // A later op for the same message in one batch replaces the earlier one.
         if let Some(prev) = out.iter_mut().find(|p| p.id == msg.id) {
@@ -638,5 +704,49 @@ mod tests {
         assert!(dir.ensure_thread("999", INBOX, TS));
         assert!(!dir.ensure_thread("999", INBOX, TS));
         assert!(dir.conversation("999").unwrap().e2ee);
+    }
+
+    #[test]
+    fn attachments_beside_text_or_after_the_first_are_noted() {
+        let dir = Directory::default();
+        let steps = steps(vec![
+            message("222", "mid.t", "200", TS, Some("xem nè")),
+            blob("222", "mid.t", "image/png"),
+            blob("222", "mid.t", "image/png"),
+            message("222", "mid.m", "200", TS + 1, None),
+            blob("222", "mid.m", "image/jpeg"),
+            blob("222", "mid.m", "application/pdf"),
+        ]);
+        let msgs = messages(&ls::calls(&steps), INBOX, "100", &dir);
+        assert_eq!(
+            msgs[0].content,
+            WireContent::Text {
+                text: "xem nè\n[+ 2 images]".into()
+            }
+        );
+        assert!(matches!(&msgs[1].content, WireContent::Image(m) if m.name == "att1 [+ file]"));
+    }
+
+    #[test]
+    fn replies_keep_what_they_answer() {
+        let dir = Directory::default();
+        let mut reply = message("222", "mid.r", "200", TS, Some("ừ"));
+        reply[25] = serde_json::json!("mid.q");
+        let msgs = messages(&ls::calls(&steps(vec![reply])), INBOX, "100", &dir);
+        assert_eq!(msgs[0].reply_to.as_deref(), Some("mid.q"));
+        assert!(!msgs[0].edited);
+    }
+
+    #[test]
+    fn a_direct_chat_is_renamed_when_its_peer_gets_a_name() {
+        let mut dir = Directory::default();
+        dir.learn(
+            &ls::calls(&steps(vec![peer("111", "200"), thread("111", None, TS)])),
+            INBOX,
+        );
+        assert_eq!(dir.conversation("111").unwrap().title, None);
+        let later = steps(vec![contact("200", "Lan")]);
+        assert_eq!(dir.learn(&ls::calls(&later), INBOX), ["111"]);
+        assert_eq!(dir.conversation("111").unwrap().title.as_deref(), Some("Lan"));
     }
 }
