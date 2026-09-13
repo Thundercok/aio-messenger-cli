@@ -1,57 +1,81 @@
 # AIO Messenger CLI
 
-A terminal-first Messenger client and local Matrix/Meta bridge. The repository keeps the user-facing terminal clients separate from the infrastructure that connects Matrix to Meta services.
+**Your messages. One terminal.**
 
-## What is here
+A terminal-first messaging client for bringing conversations from **Zalo, Facebook Messenger, and iMessage** into one keyboard-driven workspace.
 
-| Area | Implementation | Responsibility |
+AIO Messenger CLI is built around a simple idea: messaging should feel at home in the terminal, without having to keep switching between separate desktop and web applications.
+
+## What it is
+
+AIO Messenger CLI is a personal, multi-platform messaging client—not a hosted messaging service. It brings a terminal interface together with the integrations and local services needed to connect messaging platforms.
+
+The project currently includes:
+
+- **Terminal interfaces:** Rust `ratatui` and Python `textual` clients.
+- **Local messaging infrastructure:** a Synapse homeserver at `127.0.0.1:8008`.
+- **Messenger integration:** `mautrix-meta`, connecting the local Matrix environment to Meta messaging.
+
+The intended platform scope is Zalo, Facebook Messenger, and iMessage. The implementation documented in this repository currently describes the Matrix/Meta path for Messenger; Zalo and iMessage setup and integration details are not yet documented here.
+
+## Current architecture
+
+| Component | Technology | Role |
 |---|---|---|
-| Terminal clients | Rust `ratatui` and Python `textual` | Interactive terminal interfaces |
+| Terminal clients | Rust `ratatui`, Python `textual` | Interactive terminal interfaces |
 | Local homeserver | Synapse | Local Matrix endpoint at `127.0.0.1:8008` |
-| Meta bridge | `mautrix-meta` | Connects the local Matrix environment to Meta messaging |
+| Messenger bridge | `mautrix-meta` | Connects the local Matrix environment to Meta messaging |
+| Launcher | `aio-messenger` | Starts the local services and Rust TUI |
 
-The TUI clients talk to the local Synapse instance. The launcher is `aio-messenger` at the root; `bridge/` holds the login helper, the Synapse log config and, locally, the runtime state of the services.
+The terminal clients communicate with the local Synapse instance. The root-level `aio-messenger` script launches the services; `bridge/` contains the Messenger login helper, Synapse logging configuration, and local runtime state.
 
-## Usage
+## Running the current Messenger setup
 
 ```bash
-./aio-messenger          # start Synapse, mautrix-meta, then the Rust TUI
-./aio-messenger --stop   # stop the background services
-python3 bridge/meta_login.py   # log the bridge in to Messenger (paste cookies)
+./aio-messenger                    # start Synapse, mautrix-meta, then the Rust TUI
+./aio-messenger --stop             # stop the background services
+python3 bridge/meta_login.py       # log the bridge in to Messenger (paste cookies)
 ```
 
-## Setup on a fresh clone
+To run the Python terminal client:
 
-The repo holds code only. These local pieces are not in git (`.gitignore`), so each machine makes its own; `./aio-messenger` lists any that are missing.
+```bash
+pip install textual
+python3 tui/messenger_tui.py
+```
 
-| Piece | Path | How |
+## Setting up the local Messenger bridge
+
+The repository contains the code, not the generated local service state. These pieces are created on each machine and are excluded from git.
+
+| Piece | Path | Setup |
 |---|---|---|
 | Synapse | `bridge/synapse-venv/` | `python3 -m venv bridge/synapse-venv && bridge/synapse-venv/bin/pip install matrix-synapse` |
-| Homeserver config | `bridge/synapse/homeserver.yaml` | `generate-config` for server name `localhost`; set `log_config` to `bridge/synapse/localhost.log.config` and add `bridge/meta/registration.yaml` to `app_service_config_files` |
-| Meta bridge | `bridge/bin/mautrix-meta` | a release binary from [mautrix/meta](https://github.com/mautrix/meta) |
-| Bridge config | `bridge/meta/config.yaml`, `registration.yaml` | `mautrix-meta -e` writes the example config; then `-g` writes the registration |
-| Matrix user | `@me:localhost` | `register_new_matrix_user` against `http://127.0.0.1:8008` |
-| Session token | `~/Library/Application Support/iamb/profiles/messenger/session.json` | log in once as `@me` with [iamb](https://github.com/ulyssa/iamb) using a profile named `messenger`; both TUIs and `meta_login.py` read its token |
+| Homeserver config | `bridge/synapse/homeserver.yaml` | Generate a config for server name `localhost`; set `log_config` to `bridge/synapse/localhost.log.config` and add `bridge/meta/registration.yaml` to `app_service_config_files`. |
+| Meta bridge | `bridge/bin/mautrix-meta` | Obtain a release binary from [mautrix/meta](https://github.com/mautrix/meta). |
+| Bridge config | `bridge/meta/config.yaml`, `registration.yaml` | Run `mautrix-meta -e` to write the example config, then `mautrix-meta -g` to generate the registration. |
+| Matrix user | `@me:localhost` | Register with `register_new_matrix_user` against `http://127.0.0.1:8008`. |
+| Session token | `~/Library/Application Support/iamb/profiles/messenger/session.json` | Log in once as `@me` with [iamb](https://github.com/ulyssa/iamb), using a profile named `messenger`. The terminal clients and `meta_login.py` read this token. |
 
-Then run `./aio-messenger` (it builds the Rust TUI on first start) and `python3 bridge/meta_login.py` once to connect Messenger. The Python client needs `pip install textual`; run it with `python3 tui/messenger_tui.py`.
+After setup, run `./aio-messenger` (the Rust TUI is built on first start), then run `python3 bridge/meta_login.py` to connect Messenger.
 
 ## Repository layout
 
 ```text
 aio-messenger-cli/
-├── aio-messenger  # launcher for the services and the TUI
-├── tui/       # Rust and Python terminal clients
-└── bridge/    # meta_login.py, Synapse log config; local runtime state (ignored)
+├── aio-messenger  # launcher for the local services and Rust TUI
+├── tui/           # Rust and Python terminal clients
+└── bridge/        # Messenger login helper and Synapse configuration
 ```
 
-## Scope
+## Scope and security
 
-This repository is the integration workspace, not a hosted messaging service. The documented endpoint is loopback-only. Do not expose the local homeserver or bridge to an untrusted network without configuring the relevant authentication, access controls, and deployment security.
+This is a local integration workspace, not a hosted messaging service. The documented homeserver endpoint is loopback-only. Do not expose the homeserver or bridge to an untrusted network without configuring appropriate authentication, access controls, and deployment security.
 
 ## Development status
 
-The README documents the current repository split and intended local topology. It does not claim production readiness, complete feature parity between the two TUI clients, or a public deployment.
+This repository is evolving. The current documented and runnable integration path is the local Matrix/Synapse + `mautrix-meta` Messenger setup. This README does not claim complete feature parity between the Rust and Python clients, production readiness, or completed Zalo and iMessage integrations.
 
 ## License
 
-No license file yet, so default copyright applies.
+No license file is present yet. Until one is added, the repository remains under default copyright.
