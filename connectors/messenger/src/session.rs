@@ -45,8 +45,16 @@ impl std::fmt::Display for SessionError {
                 path.display(),
                 path.display()
             ),
-            Self::Unreadable(e) => write!(f, "the saved session cannot be read: {e}"),
-            Self::NotSignedIn => write!(f, "the saved cookies hold no signed-in account"),
+            Self::Unreadable(e) => write!(
+                f,
+                "the saved session cannot be read ({e}): sign in again with \
+                 aio-messenger --direct login --replace"
+            ),
+            Self::NotSignedIn => write!(
+                f,
+                "the saved cookies hold no signed-in account: sign in again with \
+                 aio-messenger --direct login --replace"
+            ),
             Self::WouldReplace { path, same_account } => write!(
                 f,
                 "a session for {} account is already saved at {}; pass --replace to overwrite it",
@@ -103,7 +111,7 @@ pub fn load(path: &Path) -> Result<Session, SessionError> {
         fs::read_to_string(path).map_err(|e| SessionError::Unreadable(e.kind().to_string()))?;
     // serde's message names a position, not the content.
     let jar = Jar::from_json(&raw)
-        .map_err(|e| SessionError::Unreadable(format!("not a cookie list (line {})", e.line())))?;
+        .map_err(|e| SessionError::Unreadable(format!("not a cookie list at line {}", e.line())))?;
     let account = account_of(&jar).ok_or(SessionError::NotSignedIn)?;
     Ok(Session {
         path: path.to_owned(),
@@ -256,11 +264,18 @@ mod tests {
             r#"[{"name":"xs","value":"a","domain":".messenger.com"}]"#,
         )
         .unwrap();
-        assert!(matches!(load(&path), Err(SessionError::NotSignedIn)));
+        let err = load(&path).err().unwrap();
+        assert!(matches!(err, SessionError::NotSignedIn));
+        assert!(err.to_string().ends_with("login --replace"), "{err}");
 
         fs::write(&path, "not json secret-value").unwrap();
         let err = load(&path).err().unwrap().to_string();
         assert!(!err.contains("secret-value"));
+        assert!(
+            err.starts_with("the saved session cannot be read (not a cookie list at line 1)")
+                && err.ends_with("aio-messenger --direct login --replace"),
+            "{err}"
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 
