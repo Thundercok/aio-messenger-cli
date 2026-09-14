@@ -337,7 +337,9 @@ impl Direct {
                         self.last_status = Some(status.clone());
                         AppEvent::ConnectionChanged(status.clone())
                     }
-                    ConnectorEvent::Reaction { conversation, .. } => {
+                    ConnectorEvent::Reaction { conversation, .. }
+                    | ConnectorEvent::ReadBy { conversation, .. }
+                    | ConnectorEvent::Typing { conversation, .. } => {
                         AppEvent::MessageReceived(conversation.clone())
                     }
                     ConnectorEvent::Conversations { .. } => AppEvent::ConversationsLoaded,
@@ -770,6 +772,28 @@ pub fn find<'a>(msgs: &'a [Message], query: &str) -> Vec<(usize, &'a Message)> {
         .collect()
 }
 
+/// "✓ Seen by Lan, Minh", or nothing when nobody has.
+pub fn seen_note(names: &[String]) -> Option<String> {
+    match names {
+        [] => None,
+        [a, b, c, d, rest @ ..] if !rest.is_empty() => Some(format!(
+            "✓ Seen by {a}, {b}, {c}, {d} and {} more",
+            rest.len()
+        )),
+        _ => Some(format!("✓ Seen by {}", names.join(", "))),
+    }
+}
+
+/// "Lan is typing…", "Lan and Minh are typing…", or nothing.
+pub fn typing_note(names: &[String]) -> Option<String> {
+    match names {
+        [] => None,
+        [one] => Some(format!("{one} is typing…")),
+        [a, b] => Some(format!("{a} and {b} are typing…")),
+        [a, rest @ ..] => Some(format!("{a} and {} others are typing…", rest.len())),
+    }
+}
+
 /// What a message this app cannot show is, in words, with where to see it.
 pub fn unsupported_label(kind: &str) -> String {
     match kind {
@@ -806,7 +830,24 @@ pub fn preview(m: &Message) -> String {
 
 /// A core message as the existing renderer's row. Media rows carry the attachment's https
 /// address as `url`, which `/o` and `/s` fetch.
+#[cfg(test)]
 pub fn to_msg_event(m: &Message) -> MsgEvent {
+    to_msg_event_with(m, None)
+}
+
+/// Rows for a chat's loaded messages; a reply quotes the message it answers when that one is
+/// loaded too.
+pub fn to_msg_events(msgs: &[Message]) -> Vec<MsgEvent> {
+    let by_id: HashMap<&MessageId, &Message> = msgs.iter().map(|m| (&m.id, m)).collect();
+    msgs.iter()
+        .map(|m| {
+            let answered = m.reply_to.as_ref().and_then(|r| by_id.get(r).copied());
+            to_msg_event_with(m, answered)
+        })
+        .collect()
+}
+
+fn to_msg_event_with(m: &Message, answered: Option<&Message>) -> MsgEvent {
     let media = |x: &crate::aio_core::Media| x.remote_ref.clone().filter(|u| allowed_media_url(u));
     let (msgtype, body, url) = match &m.content {
         MessageContent::Text(t) => ("m.text", t.clone(), None),
@@ -831,16 +872,11 @@ pub fn to_msg_event(m: &Message) -> MsgEvent {
         MessageContent::Unsupported(k) => ("m.notice", unsupported_label(k), None),
     };
     let mut body = body;
-    if let Some(r) = &m.reply_to {
-        let short: String =
-            r.0.chars()
-                .rev()
-                .take(6)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect();
-        body = format!("↪ reply to …{short}\n{body}");
+    if m.reply_to.is_some() {
+        body = match answered {
+            Some(a) => format!("↪ {}\n{body}", preview(a)),
+            None => format!("↪ reply to an earlier message (/older loads more)\n{body}"),
+        };
     }
     if m.edited {
         body.push_str("  (edited)");
@@ -1233,7 +1269,17 @@ mod tests {
             ("3".into(), "😆".into()),
         ];
         let body = to_msg_event(&m).body;
-        assert_eq!(body, "↪ reply to …123456\nhi  (edited)  [❤2 😆]");
+        assert_eq!(
+            body,
+            "↪ reply to an earlier message (/older loads more)\nhi  (edited)  [❤2 😆]"
+        );
+        let mut first = plain("mid.$abcdef123456");
+        first.content = MessageContent::Text("đi ăn trưa không mọi người".into());
+        let rows = to_msg_events(&[first, m.clone()]);
+        assert_eq!(
+            rows[1].body,
+            "↪ Lan's “đi ăn trưa không mọi người”\nhi  (edited)  [❤2 😆]"
+        );
 
         let mut gone = plain("m3");
         gone.content = MessageContent::Unsupported("unsent".into());
@@ -1425,6 +1471,30 @@ mod tests {
         );
         assert!(rings(&mut d, &tx, now - 60_000, "m3"), "mute already over");
         assert!(rings(&mut d, &tx, 0, "m4"), "not muted");
+    }
+
+    #[test]
+    fn seen_and_typing_read_as_short_sentences() {
+        let n = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(seen_note(&n(&[])), None);
+        assert_eq!(
+            seen_note(&n(&["Lan", "Minh"])).unwrap(),
+            "✓ Seen by Lan, Minh"
+        );
+        assert_eq!(
+            seen_note(&n(&["A", "B", "C", "D", "E", "F"])).unwrap(),
+            "✓ Seen by A, B, C, D and 2 more"
+        );
+        assert_eq!(typing_note(&n(&[])), None);
+        assert_eq!(typing_note(&n(&["Lan"])).unwrap(), "Lan is typing…");
+        assert_eq!(
+            typing_note(&n(&["Lan", "Minh"])).unwrap(),
+            "Lan and Minh are typing…"
+        );
+        assert_eq!(
+            typing_note(&n(&["A", "B", "C"])).unwrap(),
+            "A and 2 others are typing…"
+        );
     }
 
     #[test]

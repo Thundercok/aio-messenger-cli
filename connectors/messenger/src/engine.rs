@@ -120,6 +120,8 @@ pub struct Engine {
     known_order: VecDeque<String>,
     /// Newest read mark sent per conversation, so repeats do not reach the gateway.
     read_marks: HashMap<String, i64>,
+    /// How far each other person has read, per chat, as last passed on.
+    read_by: HashMap<(String, String), i64>,
 }
 
 /// Text as compared for a send's echo: Messenger may trim it and normalise line ends.
@@ -209,6 +211,7 @@ impl Engine {
             known: HashMap::new(),
             known_order: VecDeque::new(),
             read_marks: HashMap::new(),
+            read_by: HashMap::new(),
         }
     }
 
@@ -560,6 +563,32 @@ impl Engine {
                         self.confirm(message, |k| *k == ActionKind::React(emoji.clone()));
                     }
                     out.events.push(r);
+                }
+                for (thread, reader, at) in map::read_marks(&calls) {
+                    if reader == self.me || !self.dir.threads.contains_key(thread) {
+                        continue;
+                    }
+                    let seen = self
+                        .read_by
+                        .entry((thread.to_string(), reader.to_string()))
+                        .or_insert(0);
+                    if at > *seen {
+                        *seen = at;
+                        out.events.push(WireEvent::ReadBy {
+                            conversation: thread.into(),
+                            reader: reader.into(),
+                            up_to_ms: at,
+                        });
+                    }
+                }
+                for (thread, sender, typing) in map::typing(&calls) {
+                    if sender != self.me && self.dir.threads.contains_key(thread) {
+                        out.events.push(WireEvent::Typing {
+                            conversation: thread.into(),
+                            sender: sender.into(),
+                            typing,
+                        });
+                    }
                 }
             }
         }
@@ -1566,6 +1595,68 @@ mod tests {
         assert!(
             mark(&mut e, "222", TS + 20).tasks.is_empty(),
             "not connected"
+        );
+    }
+
+    #[test]
+    fn read_marks_and_typing_of_others_are_passed_on_once_and_never_your_own() {
+        let (mut e, now) = engine();
+        let out = e.on_event(
+            sync(vec![
+                read_receipt("222", "200", TS + 9),
+                read_receipt("222", "100", TS + 9),
+                read_receipt("999", "200", TS + 9),
+                typing("222", "200", true),
+                typing("222", "100", true),
+            ]),
+            now,
+            TS,
+        );
+        assert_eq!(
+            out.events,
+            [
+                WireEvent::ReadBy {
+                    conversation: "222".into(),
+                    reader: "200".into(),
+                    up_to_ms: TS + 9
+                },
+                WireEvent::Typing {
+                    conversation: "222".into(),
+                    sender: "200".into(),
+                    typing: true
+                },
+            ]
+        );
+        let again = e.on_event(
+            sync(vec![
+                read_receipt("222", "200", TS + 9),
+                typing("222", "200", false),
+            ]),
+            now,
+            TS,
+        );
+        assert_eq!(
+            again.events,
+            [WireEvent::Typing {
+                conversation: "222".into(),
+                sender: "200".into(),
+                typing: false
+            }],
+            "the same read mark is not news twice"
+        );
+        let mut row = member("222", "200");
+        if let Value::Array(v) = &mut row {
+            v[4] = b(&(TS + 20).to_string());
+        }
+        let later = e.on_event(sync(vec![row]), now, TS);
+        assert!(
+            later.events.contains(&WireEvent::ReadBy {
+                conversation: "222".into(),
+                reader: "200".into(),
+                up_to_ms: TS + 20
+            }),
+            "member rows carry read marks too: {:?}",
+            later.events
         );
     }
 

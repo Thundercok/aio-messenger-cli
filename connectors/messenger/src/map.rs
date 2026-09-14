@@ -335,6 +335,45 @@ pub fn reactions(calls: &[&[Value]]) -> Vec<crate::wire::WireEvent> {
         .collect()
 }
 
+/// Read marks of other people: (thread, reader, read up to). From `updateReadReceipt`
+/// (watermark 0, thread 1, reader 2) and from each member row of
+/// `addParticipantIdToGroupThread` (thread 0, member 1, watermark 2). Positions as listed in
+/// mautrix-meta's `LSUpdateReadReceipt` / `LSAddParticipantIdToGroupThread`; not yet seen on
+/// a real account.
+pub fn read_marks<'a>(calls: &[&'a [Value]]) -> Vec<(&'a str, &'a str, i64)> {
+    calls
+        .iter()
+        .filter_map(|op| match ops::name(op)? {
+            "updateReadReceipt" => Some((boxed(op.get(3)?)?, boxed(op.get(4)?)?, int(op.get(2)?)?)),
+            "addParticipantIdToGroupThread" => Some((
+                boxed(op.get(2)?)?,
+                boxed(op.get(3)?)?,
+                op.get(4).and_then(int)?,
+            )),
+            _ => None,
+        })
+        .filter(|&(_, _, at)| at > 0)
+        .collect()
+}
+
+/// `updateTypingIndicator`: (thread, sender, typing), at arguments 0, 1 and 2 as in
+/// mautrix-meta's `LSUpdateTypingIndicator`. Not yet seen on a real account.
+pub fn typing<'a>(calls: &[&'a [Value]]) -> Vec<(&'a str, &'a str, bool)> {
+    calls
+        .iter()
+        .filter_map(|op| {
+            if ops::name(op)? != "updateTypingIndicator" {
+                return None;
+            }
+            let on = match op.get(4)? {
+                Value::Bool(b) => *b,
+                v => int(v)? != 0,
+            };
+            Some((boxed(op.get(2)?)?, boxed(op.get(3)?)?, on))
+        })
+        .collect()
+}
+
 /// `deleteReaction`: thread, message, actor (field order as mautrix-meta's
 /// `LSDeleteReaction`; not yet seen on a real account here).
 fn deleted_reaction(op: &[Value]) -> Option<(&str, &str, &str)> {
@@ -690,6 +729,22 @@ pub mod fixtures {
         v[2] = b(thread);
         v[3] = b(user);
         v[11] = b("80");
+        Value::Array(v)
+    }
+
+    pub fn read_receipt(thread: &str, reader: &str, at: i64) -> Value {
+        let mut v = row("updateReadReceipt", 6);
+        v[2] = b(&at.to_string());
+        v[3] = b(thread);
+        v[4] = b(reader);
+        Value::Array(v)
+    }
+
+    pub fn typing(thread: &str, sender: &str, on: bool) -> Value {
+        let mut v = row("updateTypingIndicator", 5);
+        v[2] = b(thread);
+        v[3] = b(sender);
+        v[4] = json!(on);
         Value::Array(v)
     }
 

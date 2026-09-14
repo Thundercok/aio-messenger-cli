@@ -1279,7 +1279,18 @@ impl App {
                     .insert(p.id.clone(), p.display_name.clone());
             }
         }
-        let events: Vec<MsgEvent> = msgs.iter().map(direct::to_msg_event).collect();
+        let mut events: Vec<MsgEvent> = direct::to_msg_events(msgs);
+        // Under your newest sent message: who has read up to it.
+        if let Some(i) = msgs
+            .iter()
+            .rposition(|m| m.from_me && m.delivery == crate::aio_core::Delivery::Sent)
+        {
+            let names = d.store.seen_by(id, msgs[i].timestamp_ms);
+            if let (Some(note), Some(e)) = (direct::seen_note(&names), events.get_mut(i)) {
+                e.body.push('\n');
+                e.body.push_str(&note);
+            }
+        }
         if let Some(latest) = events.last().map(|e| e.ts_ms) {
             if let Some(r) = self.rooms.iter_mut().find(|r| r.id == id.0) {
                 r.last_ts = r.last_ts.max(latest);
@@ -1289,6 +1300,13 @@ impl App {
         // back to the bottom by a new one or by an older page arriving. Switching chats
         // resets it (select_index).
         self.messages.insert(id.0.clone(), events);
+    }
+
+    /// "Lan is typing…" for the chat on screen, while someone is.
+    pub fn typing_text(&self) -> Option<String> {
+        let d = self.direct.as_ref()?;
+        let id = ConversationId(self.current_room.clone()?);
+        direct::typing_note(&d.store.typing(&id, std::time::Instant::now()))
     }
 
     /// Scrolls toward older messages. At the top of a direct-mode chat the next older page
@@ -1954,11 +1972,13 @@ done
         let script = format!(
             r#"echo '{{"v":1,"event":"hello","platform":"messenger","account":"100"}}'
 echo '{{"v":1,"event":"status","status":"connected"}}'
-echo '{{"v":1,"event":"conversations","conversations":[{{"id":"222","title":"Team","is_group":true,"last_activity_ms":20,"capabilities":{FULL}}}]}}'
+echo '{{"v":1,"event":"conversations","conversations":[{{"id":"222","title":"Team","is_group":true,"last_activity_ms":20,"participants":[{{"id":"200","name":"Lan"}}],"capabilities":{FULL}}}]}}'
 while IFS= read -r line; do
   case "$line" in
     *'"cmd":"load_history"'*) echo '{{"v":1,"event":"history","conversation":"222","reached_start":true,"messages":[{{"id":"mid.0","conversation":"222","sender":{{"id":"100","name":"Me"}},"from_me":true,"ts_ms":14,"content":{{"type":"text","text":"của tôi"}}}},{{"id":"mid.1","conversation":"222","sender":{{"id":"200","name":"Lan"}},"ts_ms":15,"content":{{"type":"text","text":"chào cả nhóm"}}}}]}}' ;;
-    *'"cmd":"send"'*'"reply_to":"mid.1"'*) echo '{{"v":1,"event":"send_confirmed","conversation":"222","local":1,"id":"mid.5","ts_ms":40}}' ;;
+    *'"cmd":"send"'*'"reply_to":"mid.1"'*) echo '{{"v":1,"event":"send_confirmed","conversation":"222","local":1,"id":"mid.5","ts_ms":40}}'
+      echo '{{"v":1,"event":"read_by","conversation":"222","reader":"200","up_to_ms":40}}'
+      echo '{{"v":1,"event":"typing","conversation":"222","sender":"200","typing":true}}' ;;
     *'"cmd":"send"'*) echo '{{"v":1,"event":"send_failed","conversation":"222","local":1,"error":"no reply_to"}}' ;;
     *'"cmd":"react"'*'"mid.1"'*'"👍"'*) echo '{{"v":1,"event":"reaction","conversation":"222","message":"mid.1","actor":"100","emoji":"👍"}}' ;;
     *'"cmd":"react"'*'"emoji":""'*) echo '{{"v":1,"event":"reaction","conversation":"222","message":"mid.1","actor":"100","emoji":""}}' ;;
@@ -2075,7 +2095,15 @@ done
         wait(&mut app, "the reply's confirmation", &|a| {
             a.messages["222"].len() == 3 && !last(a).contains("sending")
         });
-        assert!(last(&app).contains("reply to"), "{}", last(&app));
+        assert!(
+            last(&app).contains("↪ Lan's “chào cả nhóm”"),
+            "the reply quotes what it answers: {}",
+            last(&app)
+        );
+        wait(&mut app, "Lan's read mark", &|a| {
+            last(a).contains("✓ Seen by Lan")
+        });
+        assert_eq!(app.typing_text().as_deref(), Some("Lan is typing…"));
 
         app.execute_input("/react 👍".into(), false);
         assert!(

@@ -43,6 +43,8 @@ AIO closes stdin and kills the process 2 s after `shutdown` if it has not exited
 | `send_confirmed` | `conversation`, `local`, `id` (server id), `ts_ms` |
 | `send_failed` | `conversation`, `local`, `error` |
 | `reaction` | `conversation`, `message`, `actor`, `emoji`: replaces that actor's earlier reaction; empty `emoji` removes it |
+| `read_by` | `conversation`, `reader`, `up_to_ms`: another person has read the chat up to that message time; sent when it moves forward, never for this account |
+| `typing` | `conversation`, `sender`, `typing`: another person started or stopped typing. Messenger repeats `true` about every 3 s, so a host drops it after a few seconds without one |
 | `action_failed` | `conversation`, `message` (empty for `mute`), `action` (`react`, `edit`, `unsend`, `mute`), `error`: refused, or not confirmed within 15 s |
 
 A conversation is `id`, `title` (optional; a 1:1 chat without one is named after its peer),

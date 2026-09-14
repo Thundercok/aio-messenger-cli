@@ -166,6 +166,16 @@ pub enum WireEvent {
         actor: String,
         emoji: String,
     },
+    ReadBy {
+        conversation: String,
+        reader: String,
+        up_to_ms: i64,
+    },
+    Typing {
+        conversation: String,
+        sender: String,
+        typing: bool,
+    },
     ActionFailed {
         conversation: String,
         message: String,
@@ -186,6 +196,8 @@ const KNOWN_EVENTS: &[&str] = &[
     "send_confirmed",
     "send_failed",
     "reaction",
+    "read_by",
+    "typing",
     "action_failed",
 ];
 
@@ -584,6 +596,24 @@ impl Decoder {
                 actor,
                 emoji,
             },
+            WireEvent::ReadBy {
+                conversation,
+                reader,
+                up_to_ms,
+            } => ConnectorEvent::ReadBy {
+                conversation: ConversationId(conversation),
+                reader,
+                up_to_ms,
+            },
+            WireEvent::Typing {
+                conversation,
+                sender,
+                typing,
+            } => ConnectorEvent::Typing {
+                conversation: ConversationId(conversation),
+                sender,
+                typing,
+            },
             WireEvent::ActionFailed {
                 conversation,
                 message,
@@ -756,15 +786,21 @@ mod tests {
             })
         ));
         let n = events.len();
-        let HostEvent::Event(ConnectorEvent::Received(edited)) = &events[n - 4] else {
-            panic!("{:?}", events[n - 4]);
+        let HostEvent::Event(ConnectorEvent::Received(edited)) = &events[n - 6] else {
+            panic!("{:?}", events[n - 6]);
         };
         assert!(edited.edited && edited.reply_to.as_ref().is_some_and(|r| r.0 == "mid.0"));
         assert!(
-            matches!(&events[n - 3], HostEvent::Event(ConnectorEvent::Reaction { emoji, .. }) if emoji == "❤")
+            matches!(&events[n - 5], HostEvent::Event(ConnectorEvent::Reaction { emoji, .. }) if emoji == "❤")
         );
         assert!(
-            matches!(&events[n - 2], HostEvent::Event(ConnectorEvent::Reaction { emoji, .. }) if emoji.is_empty())
+            matches!(&events[n - 4], HostEvent::Event(ConnectorEvent::Reaction { emoji, .. }) if emoji.is_empty())
+        );
+        assert!(
+            matches!(&events[n - 3], HostEvent::Event(ConnectorEvent::ReadBy { reader, up_to_ms: 1_765_000_000_001, .. }) if reader == "200")
+        );
+        assert!(
+            matches!(&events[n - 2], HostEvent::Event(ConnectorEvent::Typing { sender, typing: true, .. }) if sender == "200")
         );
         assert!(
             matches!(events.last(), Some(HostEvent::Event(ConnectorEvent::ActionFailed { action, message, .. }))
@@ -784,9 +820,9 @@ mod tests {
 
     #[test]
     fn events_from_a_newer_connector_are_skipped_not_fatal() {
-        let ev = decoded(&[HELLO, r#"{"v":1,"event":"typing","conversation":"c"}"#]);
+        let ev = decoded(&[HELLO, r#"{"v":1,"event":"poll_vote","conversation":"c"}"#]);
         assert!(
-            matches!(&ev[1], HostEvent::Ignored { event } if event == "typing"),
+            matches!(&ev[1], HostEvent::Ignored { event } if event == "poll_vote"),
             "{:?}",
             ev[1]
         );

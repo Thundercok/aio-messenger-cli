@@ -75,7 +75,8 @@ Chats you muted in Messenger show 🔕 and do not ring.
 - End-to-end encrypted 1:1 chats: listed, but read-only; history and sending are not available through the web gateway.
 - Stickers arrive as pictures (`/o` opens one); a shared post or link shows its title and link when Messenger sends them. Not yet seen on a real account.
 - Read receipts are sent for the chat on screen (`AIO_READ_RECEIPTS=0` turns them off); muted chats do not ring. Not yet tried on a real account.
-- Sending attachments, typing indicators, seen-by: not implemented.
+- "Lan is typing…" under the messages, and "✓ Seen by …" under your newest sent message. Not yet tried on a real account.
+- Sending attachments, sending your own typing state: not implemented.
 
 **Status:** tested offline; real-account behavior and performance have not yet been validated.
 Sign-in, listing and group names were confirmed on a real account; history, sending, edits,
