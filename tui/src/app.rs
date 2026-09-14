@@ -1937,6 +1937,70 @@ mod tests {
     /// send and its confirmation, a live message, and the refusals, with no Matrix thread.
     #[cfg(unix)]
     #[test]
+    fn an_older_connector_is_not_sent_what_it_does_not_list() {
+        use crate::connector::ConnectorHost;
+        use std::process::Stdio;
+        use std::time::{Duration, Instant};
+
+        let log = std::env::temp_dir().join(format!("aio-old-conn-{}", std::process::id()));
+        let _ = std::fs::remove_file(&log);
+        const CAPS: &str = r#"{"send_text":true,"send_attachment":false,"react":true,"full_history":true,"open_marks_read":true}"#;
+        let script = format!(
+            r#"echo '{{"v":1,"event":"hello","platform":"messenger","account":"100","commands":["load_conversations","load_history","send","load_more_conversations","shutdown"]}}'
+echo '{{"v":1,"event":"status","status":"connected"}}'
+echo '{{"v":1,"event":"conversations","conversations":[{{"id":"222","title":"Team","is_group":true,"last_activity_ms":20,"capabilities":{CAPS}}}]}}'
+while IFS= read -r line; do
+  case "$line" in
+    *'"cmd":"load_history"'*) echo '{{"v":1,"event":"history","conversation":"222","reached_start":true,"messages":[{{"id":"mid.1","conversation":"222","sender":{{"id":"200","name":"Lan"}},"ts_ms":15,"content":{{"type":"text","text":"chào"}}}}]}}' ;;
+    *'"cmd":"shutdown"'*) exit 0 ;;
+    *) printf '%s\n' "$line" >> '{log}' ;;
+  esac
+done
+"#,
+            log = log.display()
+        );
+        let (tx, rx) = mpsc::channel();
+        let host = ConnectorHost::spawn("sh", &["-c".into(), script], Stdio::null(), tx).unwrap();
+        let session = Arc::new(SessionContext::new(
+            "direct:".into(),
+            direct::ME.into(),
+            SecretString::new(String::new()),
+            false,
+            false,
+        ));
+        let mut app = App::new_direct(
+            session,
+            true,
+            None,
+            PlatformFilter::All,
+            DEFAULT_INLINE_LINES,
+            Direct::with(Some(host), rx),
+        );
+        app.focused = true;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !app.messages.get("222").is_some_and(|m| !m.is_empty()) {
+            assert!(Instant::now() < deadline, "timed out waiting for history");
+            app.handle_events();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        for _ in 0..5 {
+            app.handle_events();
+        }
+        app.execute_input("/react 👍".into(), false);
+        assert!(app.status.contains("older than this AIO"), "{}", app.status);
+        app.execute_input("/mute".into(), false);
+        assert!(app.status.contains("older than this AIO"), "{}", app.status);
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap_or_default(),
+            "",
+            "no mark_read, react or mute went out"
+        );
+        let _ = std::fs::remove_file(&log);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn the_shown_chat_is_marked_read_once_per_newest_message_and_only_when_focused() {
         use crate::connector::ConnectorHost;
         use std::process::Stdio;

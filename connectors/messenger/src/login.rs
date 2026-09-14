@@ -33,6 +33,14 @@ pub async fn run(path: &Path, replace: bool) -> Result<()> {
             path.display()
         );
     }
+    if let Some(why) = no_screen(
+        cfg!(target_os = "linux"),
+        std::env::var_os("DISPLAY"),
+        std::env::var_os("WAYLAND_DISPLAY"),
+        path,
+    ) {
+        bail!(why);
+    }
     let chrome = find_chrome()?;
     let profile = profile_dir()?;
     fs::create_dir_all(&profile).context("creating the browser profile directory")?;
@@ -263,6 +271,29 @@ pub fn profile_dir() -> Result<PathBuf> {
     Ok(base.join("aio/messenger/chrome-profile"))
 }
 
+/// Why sign-in cannot open its browser window here: on Linux with neither an X nor a
+/// Wayland display, as over plain SSH. None where a window can open (or on macOS, where
+/// the window goes to the Mac's own screen).
+fn no_screen(
+    linux: bool,
+    display: Option<std::ffi::OsString>,
+    wayland: Option<std::ffi::OsString>,
+    session: &Path,
+) -> Option<String> {
+    let set = |v: &Option<std::ffi::OsString>| v.as_ref().is_some_and(|v| !v.is_empty());
+    if !linux || set(&display) || set(&wayland) {
+        return None;
+    }
+    Some(format!(
+        "sign-in opens a Chrome window, and this session has no screen (DISPLAY and \
+         WAYLAND_DISPLAY are unset, as over plain SSH). Sign in on a computer with a screen \
+         with `aio-messenger --direct login`, then copy the session file it saves to {} here \
+         (for example with scp, keeping it mode 600: it is a secret, never paste it into a \
+         chat). `ssh -X` with an X server on your side also works",
+        session.display()
+    ))
+}
+
 fn find_chrome() -> Result<PathBuf> {
     pick_chrome(
         std::env::var_os("AIO_CHROME"),
@@ -319,6 +350,21 @@ fn pick_chrome(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn without_a_screen_sign_in_says_how_to_bring_a_session_over() {
+        let p = Path::new("/home/u/.config/aio/messenger/session.json");
+        let why = no_screen(true, None, Some("".into()), p).unwrap();
+        assert!(why.contains("no screen"), "{why}");
+        assert!(why.contains("copy the session file"), "{why}");
+        assert!(why.contains(&p.display().to_string()), "{why}");
+        assert!(no_screen(true, Some(":0".into()), None, p).is_none());
+        assert!(no_screen(true, None, Some("wayland-0".into()), p).is_none());
+        assert!(
+            no_screen(false, None, None, p).is_none(),
+            "macOS opens on its own screen"
+        );
+    }
 
     #[test]
     fn a_missing_browser_is_explained_with_what_to_install_or_set() {

@@ -133,6 +133,9 @@ pub enum WireEvent {
         account: String,
         #[serde(default)]
         display_name: Option<String>,
+        /// Commands the connector understands; empty from connectors older than the list.
+        #[serde(default)]
+        commands: Vec<String>,
     },
     Status {
         status: WireStatus,
@@ -419,6 +422,22 @@ pub fn status_from_wire(
     }
 }
 
+/// The wire `cmd` name of `cmd`, as a connector's `hello` lists it.
+pub fn command_name(cmd: &Command) -> &'static str {
+    match cmd {
+        Command::LoadConversations { .. } => "load_conversations",
+        Command::LoadHistory { .. } => "load_history",
+        Command::Send { .. } => "send",
+        Command::LoadMoreConversations { .. } => "load_more_conversations",
+        Command::React { .. } => "react",
+        Command::Edit { .. } => "edit",
+        Command::Unsend { .. } => "unsend",
+        Command::DeleteForMe { .. } => "delete_for_me",
+        Command::MarkRead { .. } => "mark_read",
+        Command::Mute { .. } => "mute",
+    }
+}
+
 pub fn command_to_wire(cmd: Command) -> WireCommand {
     match cmd {
         Command::LoadConversations { .. } => WireCommand::LoadConversations,
@@ -511,6 +530,8 @@ pub enum HostEvent {
         account: AccountId,
         platform: Platform,
         display_name: String,
+        /// Empty when the connector did not say (built before it listed them).
+        commands: Vec<String>,
     },
     Event(ConnectorEvent),
     /// A line that was not valid protocol. Its content is not kept: it may hold messages.
@@ -552,7 +573,7 @@ impl Decoder {
             platform,
             account,
             display_name,
-            ..
+            commands,
         } = ev
         {
             let account = AccountId(account);
@@ -562,6 +583,7 @@ impl Decoder {
                 display_name: display_name.unwrap_or_else(|| account.0.clone()),
                 account,
                 platform,
+                commands,
             });
         }
         let (account, platform) = self
@@ -795,6 +817,62 @@ mod tests {
         assert!(
             matches!(&events[0], HostEvent::Hello { account, platform: Platform::Messenger, .. } if account.0 == "100")
         );
+        // Everything this host can ask for is in the connector's list, by the same name
+        // the command goes out under.
+        let HostEvent::Hello { commands, .. } = &events[0] else {
+            panic!()
+        };
+        let c = || ConversationId("2".into());
+        let m = || MessageId("mid.1".into());
+        let a = || AccountId("100".into());
+        let all = [
+            Command::LoadConversations { account: a() },
+            Command::LoadHistory {
+                conversation: c(),
+                before_ms: None,
+                limit: 1,
+            },
+            Command::Send {
+                conversation: c(),
+                local: LocalId(1),
+                content: MessageContent::Text("a".into()),
+                reply_to: None,
+                mentions: vec![],
+            },
+            Command::LoadMoreConversations { account: a() },
+            Command::React {
+                conversation: c(),
+                message: m(),
+                emoji: String::new(),
+            },
+            Command::Edit {
+                conversation: c(),
+                message: m(),
+                text: "b".into(),
+            },
+            Command::Unsend {
+                conversation: c(),
+                message: m(),
+            },
+            Command::DeleteForMe {
+                conversation: c(),
+                message: m(),
+            },
+            Command::MarkRead {
+                conversation: c(),
+                up_to_ms: 1,
+            },
+            Command::Mute {
+                conversation: c(),
+                until_ms: 0,
+            },
+        ];
+        for cmd in all {
+            let name = command_name(&cmd);
+            assert!(commands.iter().any(|c| c == name), "{name} not listed");
+            let wire = serde_json::to_value(command_to_wire(cmd)).unwrap();
+            assert_eq!(wire["cmd"], name);
+        }
         let HostEvent::Event(ConnectorEvent::Conversations { conversations, .. }) = &events[2]
         else {
             panic!("{:?}", events[2]);
@@ -1120,6 +1198,7 @@ done
             account,
             platform,
             display_name,
+            ..
         } = next()
         else {
             panic!()

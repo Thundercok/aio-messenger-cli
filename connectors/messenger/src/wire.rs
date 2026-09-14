@@ -118,6 +118,10 @@ pub enum WireEvent {
         account: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         display_name: Option<String>,
+        /// Every `cmd` this connector understands, so an older one is told apart from a
+        /// newer host. Absent from connectors built before it was added.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        commands: Vec<String>,
     },
     Status {
         status: WireStatus,
@@ -276,6 +280,47 @@ pub fn encode(event: &WireEvent) -> String {
 }
 
 /// One command line. The error never quotes the line, which may hold message text.
+/// The `cmd` names of [`WireCommand`], as `hello` lists them.
+pub const COMMANDS: [&str; 11] = [
+    "load_conversations",
+    "load_history",
+    "send",
+    "load_more_conversations",
+    "react",
+    "edit",
+    "unsend",
+    "delete_for_me",
+    "mark_read",
+    "mute",
+    "shutdown",
+];
+
+#[cfg(test)]
+impl WireCommand {
+    /// Its `cmd` name; a new command does not compile (in tests) until it is named here,
+    /// and the test holds it against [`COMMANDS`].
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::LoadConversations => "load_conversations",
+            Self::LoadHistory { .. } => "load_history",
+            Self::Send { .. } => "send",
+            Self::LoadMoreConversations => "load_more_conversations",
+            Self::React { .. } => "react",
+            Self::Edit { .. } => "edit",
+            Self::Unsend { .. } => "unsend",
+            Self::DeleteForMe { .. } => "delete_for_me",
+            Self::MarkRead { .. } => "mark_read",
+            Self::Mute { .. } => "mute",
+            Self::Shutdown => "shutdown",
+        }
+    }
+}
+
+/// `hello`'s list of commands.
+pub fn command_list() -> Vec<String> {
+    COMMANDS.iter().map(|c| (*c).to_owned()).collect()
+}
+
 pub fn decode(line: &str) -> Result<WireCommand, String> {
     let env: EnvelopeIn =
         serde_json::from_str(line).map_err(|e| format!("bad command at column {}", e.column()))?;
@@ -295,6 +340,61 @@ mod tests {
         assert!(err.contains("version 2"));
         let err = decode(r#"{"v":1,"cmd":"send","secret text"#).unwrap_err();
         assert!(!err.contains("secret"));
+    }
+
+    #[test]
+    fn hello_lists_every_command_by_its_wire_name() {
+        let c = || "7".to_string();
+        let m = || "mid.1".to_string();
+        let all = [
+            WireCommand::LoadConversations,
+            WireCommand::LoadHistory {
+                conversation: c(),
+                before_ms: None,
+                limit: 1,
+            },
+            WireCommand::Send {
+                conversation: c(),
+                local: 1,
+                content: WireContent::Text { text: "a".into() },
+                reply_to: None,
+                mentions: vec![],
+            },
+            WireCommand::LoadMoreConversations,
+            WireCommand::React {
+                conversation: c(),
+                message: m(),
+                emoji: String::new(),
+            },
+            WireCommand::Edit {
+                conversation: c(),
+                message: m(),
+                text: "b".into(),
+            },
+            WireCommand::Unsend {
+                conversation: c(),
+                message: m(),
+            },
+            WireCommand::DeleteForMe {
+                conversation: c(),
+                message: m(),
+            },
+            WireCommand::MarkRead {
+                conversation: c(),
+                up_to_ms: 1,
+            },
+            WireCommand::Mute {
+                conversation: c(),
+                until_ms: 0,
+            },
+            WireCommand::Shutdown,
+        ];
+        let names: Vec<&str> = all.iter().map(WireCommand::name).collect();
+        assert_eq!(names, COMMANDS);
+        for cmd in &all {
+            let v = serde_json::to_value(cmd).unwrap();
+            assert_eq!(v["cmd"], cmd.name());
+        }
     }
 
     #[test]
@@ -400,6 +500,7 @@ pub mod sample {
                 platform: "messenger".into(),
                 account: "100".into(),
                 display_name: None,
+                commands: command_list(),
             },
             WireEvent::Status {
                 status: WireStatus::Connecting,
