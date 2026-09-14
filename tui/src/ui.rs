@@ -364,8 +364,10 @@ fn draw_inline_header(f: &mut Frame, app: &App, area: Rect) {
     } else {
         String::new()
     };
-    let scroll_badge = if app.scroll_from_bottom > 0 {
-        " ↑"
+    let scroll_badge = if app.new_below() {
+        " ↓ new (End)"
+    } else if app.scroll_from_bottom > 0 {
+        " ↑ (End)"
     } else {
         ""
     };
@@ -1145,7 +1147,11 @@ fn draw_messages(f: &mut Frame, app: &App, area: Rect) {
     if app.scroll_from_bottom > 0 {
         block = block.title_bottom(
             Line::from(Span::styled(
-                " ↑ scrolled · End to jump ",
+                if app.new_below() {
+                    " ↓ new message · End to jump "
+                } else {
+                    " ↑ scrolled · End to jump "
+                },
                 Style::default().fg(Color::Yellow),
             ))
             .alignment(Alignment::Right),

@@ -100,6 +100,8 @@ pub struct App {
     /// Unsent text of the chats you switched away from, put back when you return.
     pub drafts: HashMap<String, String>,
     pub scroll_from_bottom: u16,
+    /// A message reached the open chat while you were scrolled up reading older ones.
+    new_below: bool,
     pub status: String,
     /// The /help text, shown in place of the messages until the next Enter.
     pub help: Option<Vec<String>>,
@@ -192,6 +194,7 @@ impl App {
             cursor_byte: 0,
             drafts: HashMap::new(),
             scroll_from_bottom: 0,
+            new_below: false,
             status: "Loading chats…".into(),
             help: None,
             direct: None,
@@ -328,6 +331,7 @@ impl App {
         }
         self.current_room = Some(rid.clone());
         self.scroll_from_bottom = 0;
+        self.new_below = false;
         if self.direct.is_some() {
             if switched {
                 self.open_direct(rid);
@@ -775,8 +779,17 @@ impl App {
     }
 
     /// Applies what arrived since the last frame; true if anything did.
+    /// Whether a message came in below while you read older ones, shown until you are back
+    /// at the newest.
+    pub fn new_below(&self) -> bool {
+        self.new_below && self.scroll_from_bottom > 0
+    }
+
     pub fn handle_events(&mut self) -> bool {
         let mut changed = self.poll_direct();
+        if self.scroll_from_bottom == 0 {
+            self.new_below = false;
+        }
         if let (true, Some(d), Some(cur)) = (
             self.focused,
             self.direct.as_mut(),
@@ -1396,6 +1409,9 @@ impl App {
                 }
                 AppEvent::Incoming(c) => {
                     let here = self.current_room.as_deref() == Some(c.0.as_str());
+                    if here && self.scroll_from_bottom > 0 {
+                        self.new_below = true;
+                    }
                     if !here || !self.focused {
                         self.bell = bell_enabled();
                         if notify_enabled() {
@@ -2415,6 +2431,7 @@ done
         assert_eq!(app.member_names.get("200").map(String::as_str), Some("Lan"));
 
         app.execute_input("chào".into(), false);
+        app.scroll_from_bottom = 3;
         assert!(app.messages["222"]
             .last()
             .unwrap()
@@ -2429,6 +2446,13 @@ done
             .collect();
         assert_eq!(bodies, ["chào cả nhóm", "chào", "ok"]);
         assert_eq!(app.messages["222"][1].sender, direct::ME);
+        // "ok" came in from Lan while reading older messages: said, until back at the newest.
+        assert!(app.new_below(), "scrolled up when Lan's reply came");
+        app.scroll_from_bottom = 0;
+        app.handle_events();
+        app.scroll_from_bottom = 3;
+        assert!(!app.new_below(), "cleared once the newest was on screen");
+        app.scroll_from_bottom = 0;
 
         // A mistyped command stays here; `//` sends text that starts with a slash.
         app.execute_input("/unsnd".into(), false);
