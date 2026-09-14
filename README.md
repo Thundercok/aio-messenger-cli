@@ -66,6 +66,16 @@ Type a message and press Enter to send it. Commands start with `/`; `/help` list
 - Sending is paced: a 6th message within 5 seconds, or a 31st within a minute, fails with "sending too
   fast" instead of reaching Messenger; `/retry` it a moment later.
 
+## Keys
+
+- Docked (the default, under your shell prompt): with the input empty, ←→ previous or next
+  chat, ↑↓ the chat picker and ^U the next unread chat; ^O pick a chat by name, PgUp/PgDn
+  scroll, End back to the newest, ^F full screen, ^D or ^C quit.
+- Full screen: ↑↓ or j/k chats, `/` search, ^B hide the chat list, Enter or Tab to the input,
+  Esc back to the list, ^U/^D or PgUp/PgDn scroll, ^F dock again, ^C (or q in the list) quit.
+- With text typed, ^C clears it instead of quitting, and ^D does not quit. Text you have not sent
+  stays with its chat when you switch, until you quit.
+
 ## Settings
 
 | Variable | Effect |
