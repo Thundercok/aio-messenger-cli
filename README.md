@@ -42,7 +42,7 @@ your side also works.
 Direct mode talks to a separate Messenger connector over a local JSON-lines protocol; it does
 not use Matrix, Synapse, mautrix or a Matrix access token. With no Matrix setup and a saved
 session, plain `./aio-messenger` picks direct mode by itself; `AIO_MODE=direct` makes it the
-default everywhere.
+default everywhere. `login`, `doctor`, `logout`, `check` and `path` work without `--direct` too.
 
 ## Commands
 

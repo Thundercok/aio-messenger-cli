@@ -109,8 +109,9 @@ Matrix mode (Synapse + mautrix bridges, README section Matrix mode):
   $SELF --services-only              start the services only
   $SELF --stop                       stop the services
 
-With neither flag: \$AIO_MODE (direct or matrix), else Matrix when it is set up, else
-direct when a Messenger session is saved.
+With neither flag: login, check, path, logout and doctor are direct mode; otherwise
+\$AIO_MODE (direct or matrix), else Matrix when it is set up, else direct when a
+Messenger session is saved.
 
 Environment: AIO_MODE, AIO_MESSENGER_SESSION (session file, now $(session_file)),
 AIO_CONNECTOR_LOG, AIO_PINS, AIO_CHROME, AIO_NOTIFY, AIO_BELL, AIO_READ_RECEIPTS.
@@ -142,6 +143,8 @@ mode=""
 case "${1:-}" in
   --direct) mode=direct; shift ;;
   --matrix) mode=matrix; shift ;;
+  # Only direct mode has these; without the flag they would open a chat named "login".
+  login|check|path|logout|doctor) mode=direct ;;
 esac
 if [[ -z "$mode" ]]; then
   case "${AIO_MODE:-}" in
