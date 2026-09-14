@@ -41,6 +41,7 @@ pub const DIRECT_HELP: [&str; 11] = [
 pub const MAX_INLINE_LINES: u16 = 24;
 /// Shown when an end-to-end encrypted chat is opened; cleared when another chat is.
 const E2EE_STATUS: &str = "End-to-end encrypted: read-only, may look empty";
+const TYPED_QUIT_HINT: &str = "Text is typed: ^C clears it, then ^D quits";
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub enum Focus {
@@ -296,7 +297,7 @@ impl App {
     /// narrow terminal does not cut it off like a status line.
     pub fn read_only_reason(&self) -> Option<&'static str> {
         if self.direct.is_some() && matches!(self.health.meta, BridgeStatus::LoggedOut(_)) {
-            return Some("signed out: ^D, then ./aio-messenger --direct login --replace");
+            return Some("signed out: quit, then ./aio-messenger --direct login --replace");
         }
         let id = ConversationId(self.selected_room()?.id.clone());
         self.direct
@@ -356,6 +357,24 @@ impl App {
         } else {
             self.drafts.insert(from, draft);
         }
+    }
+
+    /// ^C or ^D: quits only when nothing is typed. With text, ^C clears it and ^D says so,
+    /// so a message being written is never lost to a stray key.
+    pub fn quit_requested(&mut self, key: char) -> bool {
+        if self.input.is_empty() {
+            return true;
+        }
+        if key == 'c' {
+            self.input.clear();
+            self.cursor_byte = 0;
+            if self.status == TYPED_QUIT_HINT {
+                self.status.clear();
+            }
+        } else {
+            self.status = TYPED_QUIT_HINT.into();
+        }
+        false
     }
 
     pub fn move_selection(&mut self, delta: isize) {
@@ -2856,6 +2875,11 @@ done
             app.input, "chiều nay con về",
             "back after a search that found nothing"
         );
+        assert!(!app.quit_requested('d'), "^D keeps a message being typed");
+        assert!(app.status.contains("^C clears it"), "{}", app.status);
+        assert!(!app.quit_requested('c') && app.input.is_empty());
+        assert!(app.status.is_empty(), "the hint goes with the text");
+        assert!(app.quit_requested('d') && app.quit_requested('c'));
 
         let (mut app, tx) = make(None);
         send(&tx, list(&["Khoá Lan", "Mẹ"]));
