@@ -559,6 +559,14 @@ impl Direct {
         })
     }
 
+    /// Notifications for `id` off until `until_ms` (negative: until turned on; 0: on now).
+    pub fn mute(&mut self, id: &ConversationId, until_ms: i64) -> Result<(), String> {
+        self.act(Command::Mute {
+            conversation: id.clone(),
+            until_ms,
+        })
+    }
+
     pub fn reply(&mut self, id: &ConversationId, text: String) -> Result<String, String> {
         let m = self.target(id, Target::NewestFromOthers)?;
         let (to, preview) = (m.id.clone(), preview(m));
@@ -569,9 +577,10 @@ impl Direct {
     fn act(&mut self, cmd: Command) -> Result<(), String> {
         let (Command::React { conversation, .. }
         | Command::Edit { conversation, .. }
-        | Command::Unsend { conversation, .. }) = &cmd
+        | Command::Unsend { conversation, .. }
+        | Command::Mute { conversation, .. }) = &cmd
         else {
-            unreachable!("only message actions come here");
+            return Err("not an action on a chat".into());
         };
         if self
             .store

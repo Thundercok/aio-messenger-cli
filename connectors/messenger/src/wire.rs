@@ -208,6 +208,13 @@ pub enum WireCommand {
         conversation: String,
         up_to_ms: i64,
     },
+    /// Turns notifications for the conversation off until `until_ms` (negative: until turned
+    /// on again; 0: on now). Settles as `conversation_updated` with that `muted_until_ms`, or
+    /// `action_failed` with action `mute` and an empty `message`.
+    Mute {
+        conversation: String,
+        until_ms: i64,
+    },
     Shutdown,
 }
 
@@ -301,6 +308,13 @@ mod tests {
             WireCommand::MarkRead {
                 conversation: "7".into(),
                 up_to_ms: 12,
+            }
+        );
+        assert_eq!(
+            decode(r#"{"v":1,"cmd":"mute","conversation":"7","until_ms":-1}"#).unwrap(),
+            WireCommand::Mute {
+                conversation: "7".into(),
+                until_ms: -1,
             }
         );
     }
