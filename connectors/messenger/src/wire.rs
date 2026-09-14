@@ -64,7 +64,15 @@ pub struct WireConversation {
     pub is_group: bool,
     #[serde(default)]
     pub e2ee: bool,
+    /// 0 or absent: notifications on. Negative: muted until turned off. Otherwise muted
+    /// until that time in milliseconds.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub muted_until_ms: i64,
     pub capabilities: WireCapabilities,
+}
+
+fn is_zero(v: &i64) -> bool {
+    *v == 0
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -322,6 +330,7 @@ pub mod sample {
                         unread: None,
                         is_group: true,
                         e2ee: false,
+                        muted_until_ms: -1,
                         capabilities: capabilities(false),
                     },
                     WireConversation {
@@ -332,6 +341,7 @@ pub mod sample {
                         unread: None,
                         is_group: false,
                         e2ee: true,
+                        muted_until_ms: 0,
                         capabilities: capabilities(true),
                     },
                 ],

@@ -45,7 +45,9 @@ AIO closes stdin and kills the process 2 s after `shutdown` if it has not exited
 
 A conversation is `id`, `title` (optional; a 1:1 chat without one is named after its peer),
 `participants` (`id`, optional `name`), `last_activity_ms`, `unread` (optional: when absent AIO
-keeps its own count), `is_group`, `e2ee` and `capabilities`:
+keeps its own count), `is_group`, `e2ee`, `muted_until_ms` (optional: absent or 0 when
+notifications are on, negative when muted until turned off, otherwise the time in ms the mute
+ends; AIO does not ring for a muted chat) and `capabilities`:
 
 | Capability | Meaning |
 |---|---|

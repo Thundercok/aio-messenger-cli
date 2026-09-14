@@ -78,6 +78,8 @@ pub struct WireConversation {
     pub is_group: bool,
     #[serde(default)]
     pub e2ee: bool,
+    #[serde(default)]
+    pub muted_until_ms: i64,
     pub capabilities: WireCapabilities,
 }
 
@@ -335,6 +337,7 @@ pub fn conversation_from_wire(
         unread_count: c.unread.unwrap_or(0),
         unread_known: c.unread.is_some(),
         end_to_end_encrypted: c.e2ee,
+        muted_until_ms: c.muted_until_ms,
         capabilities: Capabilities {
             send_text: c.capabilities.send_text,
             send_attachment: c.capabilities.send_attachment,

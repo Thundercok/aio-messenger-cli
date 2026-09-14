@@ -38,6 +38,8 @@ pub struct ThreadInfo {
     pub title: Option<String>,
     pub is_group: bool,
     pub last_activity_ms: i64,
+    /// 0 not muted, negative muted until turned off, otherwise muted until that time (ms).
+    pub muted_until_ms: i64,
 }
 
 impl ThreadInfo {
@@ -109,6 +111,7 @@ impl Directory {
                 sync_group,
                 title: t.title,
                 is_group: t.is_group,
+                muted_until_ms: thread_mute(op).map_or(0, |(_, m)| m),
             };
             let entry = self.threads.entry(info.key.clone());
             let differs = match &entry {
@@ -116,6 +119,7 @@ impl Directory {
                     let old = o.get();
                     old.title != info.title
                         || old.is_group != info.is_group
+                        || old.muted_until_ms != info.muted_until_ms
                         || info.last_activity_ms > old.last_activity_ms
                 }
                 std::collections::hash_map::Entry::Vacant(_) => true,
@@ -127,6 +131,7 @@ impl Directory {
                         let old = o.get_mut();
                         old.title = info.title;
                         old.is_group = info.is_group;
+                        old.muted_until_ms = info.muted_until_ms;
                         old.last_activity_ms = old.last_activity_ms.max(info.last_activity_ms);
                     }
                     std::collections::hash_map::Entry::Vacant(v) => {
@@ -134,6 +139,17 @@ impl Directory {
                     }
                 }
                 changed.push(key);
+            }
+        }
+        for op in calls {
+            if let Some((key, until)) = mute_setting(op)
+                && let Some(t) = self.threads.get_mut(key)
+                && t.muted_until_ms != until
+            {
+                t.muted_until_ms = until;
+                if !changed.iter().any(|k| k == key) {
+                    changed.push(key.to_owned());
+                }
             }
         }
         // An unnamed group's name comes from its members and a direct chat's from its
@@ -215,6 +231,7 @@ impl Directory {
             unread: None,
             is_group,
             e2ee: encrypted,
+            muted_until_ms: t.muted_until_ms,
             capabilities: capabilities(encrypted),
         })
     }
@@ -264,6 +281,7 @@ impl Directory {
                 title: None,
                 is_group: false,
                 last_activity_ms: ts_ms,
+                muted_until_ms: 0,
             },
         );
         true
@@ -327,6 +345,31 @@ fn deleted_reaction(op: &[Value]) -> Option<(&str, &str, &str)> {
     let message = op.get(3)?.as_str().filter(|m| m.starts_with("mid."))?;
     let actor = boxed(op.get(4)?)?;
     Some((thread, message, actor))
+}
+
+/// `deleteThenInsertThread` carries the mute expiry at argument 14 and the thread at 7;
+/// `updateThreadMuteSetting` carries the thread at 0 and the expiry at 1. Positions as
+/// listed in mautrix-meta's `LSDeleteThenInsertThread` / `LSUpdateThreadMuteSetting`;
+/// negative means muted until turned off. Not yet seen on a real account.
+fn thread_mute(op: &[Value]) -> Option<(&str, i64)> {
+    if ops::name(op)? != "deleteThenInsertThread" {
+        return None;
+    }
+    Some((boxed(op.get(9)?)?, op.get(16).and_then(int).unwrap_or(0)))
+}
+
+fn mute_setting(op: &[Value]) -> Option<(&str, i64)> {
+    if ops::name(op)? != "updateThreadMuteSetting" {
+        return None;
+    }
+    Some((boxed(op.get(2)?)?, int(op.get(3)?)?))
+}
+
+fn int(v: &Value) -> Option<i64> {
+    v.as_i64().or_else(|| match v.as_array()?.as_slice() {
+        [tag, Value::String(s)] if tag.as_u64() == Some(19) => s.parse().ok(),
+        _ => None,
+    })
 }
 
 fn boxed(v: &Value) -> Option<&str> {
@@ -518,6 +561,23 @@ pub mod fixtures {
         Value::Array(v)
     }
 
+    pub fn muted_thread(key: &str, ts: i64, until: &str) -> Value {
+        let mut v = row("deleteThenInsertThread", 17);
+        v[2] = b(&ts.to_string());
+        v[5] = json!("Team");
+        v[8] = b("80");
+        v[9] = b(key);
+        v[16] = b(until);
+        Value::Array(v)
+    }
+
+    pub fn mute_row(key: &str, until: &str) -> Value {
+        let mut v = row("updateThreadMuteSetting", 4);
+        v[2] = b(key);
+        v[3] = b(until);
+        Value::Array(v)
+    }
+
     pub fn contact(id: &str, name: &str) -> Value {
         let mut v = row("verifyContactRowExists", 25);
         v[2] = b(id);
@@ -601,6 +661,42 @@ mod tests {
         let enc = super::fixtures::steps(vec![thread("333", Some("Secret"), TS)]);
         dir.learn(&ls::calls(&enc), ENCRYPTED);
         assert!(dir.conversation("333").unwrap().e2ee);
+    }
+
+    #[test]
+    fn mute_comes_with_the_thread_and_with_later_changes() {
+        let mut dir = Directory::default();
+        let changed = dir.learn(
+            &ls::calls(&steps(vec![
+                muted_thread("222", TS, "-1"),
+                muted_thread("333", TS, "0"),
+            ])),
+            INBOX,
+        );
+        assert_eq!(changed.len(), 2);
+        assert_eq!(dir.conversation("222").unwrap().muted_until_ms, -1);
+        assert_eq!(dir.conversation("333").unwrap().muted_until_ms, 0);
+
+        let changed = dir.learn(
+            &ls::calls(&steps(vec![
+                mute_row("222", "0"),
+                mute_row("333", "1765000999000"),
+                mute_row("999", "-1"),
+            ])),
+            INBOX,
+        );
+        assert_eq!(changed, vec!["222".to_owned(), "333".to_owned()]);
+        assert_eq!(dir.conversation("222").unwrap().muted_until_ms, 0);
+        assert_eq!(
+            dir.conversation("333").unwrap().muted_until_ms,
+            1_765_000_999_000
+        );
+        // The same value again is not a change.
+        let again = dir.learn(
+            &ls::calls(&steps(vec![mute_row("333", "1765000999000")])),
+            INBOX,
+        );
+        assert!(again.is_empty());
     }
 
     #[test]
