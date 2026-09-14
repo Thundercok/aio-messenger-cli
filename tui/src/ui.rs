@@ -18,7 +18,11 @@ use ratatui::{
     },
     Frame, Terminal, TerminalOptions, Viewport,
 };
-use std::{collections::HashMap, io, time::Duration};
+use std::{
+    collections::HashMap,
+    io,
+    time::{Duration, Instant},
+};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::{
@@ -669,139 +673,175 @@ fn ring_if_owed(app: &mut App) {
     let _ = out.flush();
 }
 
+/// When to draw a frame. Building the frame lays out every loaded message, so drawing on each
+/// 80 ms tick kept a long chat busy while nothing happened. A frame is drawn after a key, a
+/// resize or an event from the connector, and once a second for clocks and "1m" labels.
+struct Redraw {
+    last: Option<Instant>,
+    pending: bool,
+}
+
+impl Redraw {
+    const EVERY: Duration = Duration::from_secs(1);
+
+    fn new() -> Self {
+        Self {
+            last: None,
+            pending: true,
+        }
+    }
+
+    fn due(&mut self, changed: bool, now: Instant) -> bool {
+        let due = self.pending
+            || changed
+            || self
+                .last
+                .is_none_or(|t| now.saturating_duration_since(t) >= Self::EVERY);
+        if due {
+            self.last = Some(now);
+            self.pending = false;
+        }
+        due
+    }
+}
+
 pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
     enable_raw_mode()?;
     execute!(io::stdout(), EnableBracketedPaste, EnableFocusChange)?;
     let mut terminal = new_inline_terminal(app.inline_lines)?;
 
+    let mut redraw = Redraw::new();
     let exit = loop {
-        app.handle_events();
+        let changed = app.handle_events();
         ring_if_owed(app);
         if let Some(rid) = &app.current_room {
             app.unread.remove(rid);
         }
 
-        terminal.draw(|f| {
-            let area = f.area();
-            let rows = Layout::default()
-                .direction(Direction::Vertical)
-                .constraints([
-                    Constraint::Length(1),
-                    Constraint::Min(1),
-                    Constraint::Length(1),
-                    Constraint::Length(1),
-                ])
-                .split(area);
+        if redraw.due(changed, Instant::now()) {
+            terminal.draw(|f| {
+                let area = f.area();
+                let rows = Layout::default()
+                    .direction(Direction::Vertical)
+                    .constraints([
+                        Constraint::Length(1),
+                        Constraint::Min(1),
+                        Constraint::Length(1),
+                        Constraint::Length(1),
+                    ])
+                    .split(area);
 
-            draw_inline_header(f, app, rows[0]);
+                draw_inline_header(f, app, rows[0]);
 
-            let msg_area = rows[1];
-            if let Some(rid) = &app.current_room {
-                if let Some(events) = app.messages.get(rid) {
-                    if events.is_empty() {
+                let msg_area = rows[1];
+                if let Some(rid) = &app.current_room {
+                    if let Some(events) = app.messages.get(rid) {
+                        if events.is_empty() {
+                            f.render_widget(
+                                Paragraph::new("No messages")
+                                    .style(Style::default().fg(Color::DarkGray)),
+                                msg_area,
+                            );
+                        } else {
+                            let mut lines = build_message_lines(
+                                events,
+                                &app.thumbs,
+                                &app.member_names,
+                                &app.session,
+                            );
+                            lines.extend(typing_line(app));
+                            let width = msg_area.width.max(1) as usize;
+                            let lines = wrap_hanging(lines, width);
+                            let total_rows: u16 = lines
+                                .iter()
+                                .map(|l| l.width().max(1).div_ceil(width) as u16)
+                                .sum();
+                            let max_scroll = total_rows.saturating_sub(msg_area.height);
+                            app.max_scroll.set(max_scroll);
+                            let scroll_y =
+                                max_scroll.saturating_sub(app.scroll_from_bottom.min(max_scroll));
+                            let p = Paragraph::new(lines).wrap(Wrap { trim: false });
+                            f.render_widget(p.scroll((scroll_y, 0)), msg_area);
+                        }
+                    } else {
                         f.render_widget(
-                            Paragraph::new("No messages")
-                                .style(Style::default().fg(Color::DarkGray)),
+                            Paragraph::new("Loading…").style(Style::default().fg(Color::DarkGray)),
                             msg_area,
                         );
-                    } else {
-                        let mut lines = build_message_lines(
-                            events,
-                            &app.thumbs,
-                            &app.member_names,
-                            &app.session,
-                        );
-                        lines.extend(typing_line(app));
-                        let width = msg_area.width.max(1) as usize;
-                        let lines = wrap_hanging(lines, width);
-                        let total_rows: u16 = lines
-                            .iter()
-                            .map(|l| l.width().max(1).div_ceil(width) as u16)
-                            .sum();
-                        let max_scroll = total_rows.saturating_sub(msg_area.height);
-                        app.max_scroll.set(max_scroll);
-                        let scroll_y =
-                            max_scroll.saturating_sub(app.scroll_from_bottom.min(max_scroll));
-                        let p = Paragraph::new(lines).wrap(Wrap { trim: false });
-                        f.render_widget(p.scroll((scroll_y, 0)), msg_area);
                     }
                 } else {
+                    let empty_msg = app.no_chat_text();
                     f.render_widget(
-                        Paragraph::new("Loading…").style(Style::default().fg(Color::DarkGray)),
+                        Paragraph::new(empty_msg).style(Style::default().fg(Color::DarkGray)),
                         msg_area,
                     );
                 }
-            } else {
-                let empty_msg = app.no_chat_text();
-                f.render_widget(
-                    Paragraph::new(empty_msg).style(Style::default().fg(Color::DarkGray)),
-                    msg_area,
-                );
-            }
 
-            if let Some(help) = &app.help {
-                f.render_widget(Clear, msg_area);
-                draw_help(f, help, msg_area);
-            }
-
-            let prompt_prefix = "› ";
-            let max_in = rows[2].width.saturating_sub(3) as usize;
-            let masked = app.login_mode || app.input.starts_with("/login ");
-            let shown = if masked {
-                "•".repeat(app.input.chars().count())
-            } else {
-                app.input_display()
-            };
-            let cursor_char = app.input[..app.cursor_byte].chars().count();
-            let (visible, cursor_col) = input_window(&shown, cursor_char, max_in);
-            let input_line = Line::from(vec![
-                Span::styled(
-                    prompt_prefix,
-                    Style::default()
-                        .fg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                if app.input.is_empty() {
-                    Span::styled(
-                        app.read_only_reason().unwrap_or("Message or /help…"),
-                        Style::default().fg(Color::DarkGray),
-                    )
-                } else {
-                    Span::raw(visible)
-                },
-            ]);
-            f.render_widget(Paragraph::new(input_line), rows[2]);
-
-            let hint = if app.direct.is_some() {
-                "←→ chat · ^O pick · ^F full · /help · ^D quit"
-            } else {
-                "←→ chat · ^O pick · ^T filter · ^F full · /help · ^D quit"
-            };
-            let dock = if app.status.is_empty() {
-                hint.to_string()
-            } else {
-                format!("{}  │  {hint}", app.status)
-            };
-            let dock = if app.session.work_client {
-                format!("[WORK · zero-disk]  │  {dock}")
-            } else {
-                // Direct mode has no bridges; its connection state is already in the status.
-                match app.health.warning_banner().filter(|_| app.direct.is_none()) {
-                    Some(w) => format!("⚠ {w}  │  {dock}"),
-                    None => dock,
+                if let Some(help) = &app.help {
+                    f.render_widget(Clear, msg_area);
+                    draw_help(f, help, msg_area);
                 }
-            };
-            f.render_widget(
-                Paragraph::new(truncate_chars(&dock, rows[3].width as usize))
-                    .style(Style::default().fg(Color::DarkGray)),
-                rows[3],
-            );
 
-            let cx = rows[2].x + 2 + cursor_col as u16;
-            f.set_cursor_position((cx.min(rows[2].right().saturating_sub(1)), rows[2].y));
-        })?;
+                let prompt_prefix = "› ";
+                let max_in = rows[2].width.saturating_sub(3) as usize;
+                let masked = app.login_mode || app.input.starts_with("/login ");
+                let shown = if masked {
+                    "•".repeat(app.input.chars().count())
+                } else {
+                    app.input_display()
+                };
+                let cursor_char = app.input[..app.cursor_byte].chars().count();
+                let (visible, cursor_col) = input_window(&shown, cursor_char, max_in);
+                let input_line = Line::from(vec![
+                    Span::styled(
+                        prompt_prefix,
+                        Style::default()
+                            .fg(Color::Cyan)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    if app.input.is_empty() {
+                        Span::styled(
+                            app.read_only_reason().unwrap_or("Message or /help…"),
+                            Style::default().fg(Color::DarkGray),
+                        )
+                    } else {
+                        Span::raw(visible)
+                    },
+                ]);
+                f.render_widget(Paragraph::new(input_line), rows[2]);
+
+                let hint = if app.direct.is_some() {
+                    "←→ chat · ^O pick · ^F full · /help · ^D quit"
+                } else {
+                    "←→ chat · ^O pick · ^T filter · ^F full · /help · ^D quit"
+                };
+                let dock = if app.status.is_empty() {
+                    hint.to_string()
+                } else {
+                    format!("{}  │  {hint}", app.status)
+                };
+                let dock = if app.session.work_client {
+                    format!("[WORK · zero-disk]  │  {dock}")
+                } else {
+                    // Direct mode has no bridges; its connection state is already in the status.
+                    match app.health.warning_banner().filter(|_| app.direct.is_none()) {
+                        Some(w) => format!("⚠ {w}  │  {dock}"),
+                        None => dock,
+                    }
+                };
+                f.render_widget(
+                    Paragraph::new(truncate_chars(&dock, rows[3].width as usize))
+                        .style(Style::default().fg(Color::DarkGray)),
+                    rows[3],
+                );
+
+                let cx = rows[2].x + 2 + cursor_col as u16;
+                f.set_cursor_position((cx.min(rows[2].right().saturating_sub(1)), rows[2].y));
+            })?;
+        }
 
         if event::poll(Duration::from_millis(80))? {
+            redraw.pending = true;
             let ev = event::read()?;
             match ev {
                 Event::FocusGained => app.focused = true,
@@ -1288,12 +1328,16 @@ pub fn run_fullscreen(app: &mut App) -> io::Result<UiExit> {
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
+    let mut redraw = Redraw::new();
     let exit = loop {
-        app.handle_events();
+        let changed = app.handle_events();
         ring_if_owed(app);
-        terminal.draw(|f| draw_fullscreen(f, app))?;
+        if redraw.due(changed, Instant::now()) {
+            terminal.draw(|f| draw_fullscreen(f, app))?;
+        }
 
         if event::poll(Duration::from_millis(80))? {
+            redraw.pending = true;
             let ev = event::read()?;
             match ev {
                 Event::FocusGained => app.focused = true,
@@ -1587,6 +1631,28 @@ mod tests {
         assert!(
             top.contains("Team") && top.contains("● 2 unread (^U)"),
             "{top}"
+        );
+    }
+
+    #[test]
+    fn frames_are_drawn_on_change_and_once_a_second_otherwise() {
+        let t0 = Instant::now();
+        let mut r = Redraw::new();
+        assert!(r.due(false, t0), "the first frame");
+        assert!(!r.due(false, t0 + Duration::from_millis(80)), "idle tick");
+        assert!(
+            r.due(true, t0 + Duration::from_millis(160)),
+            "an event arrived"
+        );
+        r.pending = true;
+        assert!(
+            r.due(false, t0 + Duration::from_millis(240)),
+            "a key was pressed"
+        );
+        assert!(!r.due(false, t0 + Duration::from_millis(900)));
+        assert!(
+            r.due(false, t0 + Duration::from_millis(1240)),
+            "clocks move"
         );
     }
 
