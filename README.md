@@ -26,6 +26,7 @@ for new messages.
 - `/reply TEXT` answers the newest message from someone else.
 - `/react 👍` reacts to that message; `/react 👍 3` to the third newest; `/unreact [N]` removes yours.
 - `/edit TEXT` changes your newest sent message; `/unsend` (typed twice within 10 s) removes it for everyone.
+- `/link [N]` opens the newest (or N-th newest) link in the chat; `/copy [N]` copies a message's text through the terminal (OSC 52).
 - A pasted block keeps its line breaks; Alt+Enter adds one.
 
 The login flow is manual: sign in on messenger.com, complete any security checks, and let the connector verify the session before saving it. It does not ask for your password or pasted cookies.

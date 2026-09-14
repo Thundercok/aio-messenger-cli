@@ -456,12 +456,15 @@ fn new_inline_terminal(lines: u16) -> io::Result<Terminal<CrosstermBackend<io::S
 
 /// A terminal bell for a new message the reader is not looking at (`AIO_BELL=0`: none).
 fn ring_if_owed(app: &mut App) {
+    use std::io::Write;
+    let mut out = io::stdout();
     if app.take_bell() {
-        use std::io::Write;
-        let mut out = io::stdout();
         let _ = out.write_all(b"\x07");
-        let _ = out.flush();
     }
+    if let Some(text) = app.take_clipboard() {
+        let _ = write!(out, "\x1b]52;c;{}\x07", crate::direct::base64(text.as_bytes()));
+    }
+    let _ = out.flush();
 }
 
 pub fn run_inline(app: &mut App) -> io::Result<UiExit> {

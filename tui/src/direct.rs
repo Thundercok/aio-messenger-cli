@@ -619,6 +619,39 @@ impl Direct {
     }
 }
 
+/// The http(s) links in a message's text, in order. Trailing punctuation that usually
+/// closes a sentence is not part of a link.
+pub fn links(text: &str) -> Vec<String> {
+    text.split(|c: char| c.is_whitespace() || c == '<' || c == '>' || c == '"')
+        .filter_map(|w| {
+            let start = w.find("https://").or_else(|| w.find("http://"))?;
+            let link = w[start..].trim_end_matches(['.', ',', ')', ']', '!', '?', '\'', ';', ':']);
+            let ok = link.len() > "https://".len()
+                && !link.chars().any(|c| c.is_control())
+                && link.split("://").nth(1).is_some_and(|rest| !rest.is_empty());
+            ok.then(|| link.to_owned())
+        })
+        .collect()
+}
+
+/// Standard base64, for the terminal clipboard sequence (OSC 52).
+pub fn base64(bytes: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(T[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
 /// A few words of a message, to say which one a command acted on.
 pub fn preview(m: &Message) -> String {
     let text = match &m.content {
@@ -778,6 +811,32 @@ pub fn fetch_media(url: &str, name: &str) -> Result<PathBuf, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn links_are_found_without_the_sentence_around_them() {
+        assert_eq!(
+            links("xem https://example.com/a?b=1, và (http://x.vn/p). hết"),
+            ["https://example.com/a?b=1", "http://x.vn/p"]
+        );
+        assert!(links("ftp://x https:// javascript:alert(1) http:").is_empty());
+        assert_eq!(links("<https://a.b/c>"), ["https://a.b/c"]);
+    }
+
+    #[test]
+    fn base64_matches_the_standard_vectors() {
+        for (raw, enc) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(base64(raw.as_bytes()), enc);
+        }
+        assert_eq!(base64("chào".as_bytes()), "Y2jDoG8=");
+    }
+
     use super::*;
     use crate::aio_core::{Capabilities, Conversation, MessageId};
     use crate::platform::Platform;
