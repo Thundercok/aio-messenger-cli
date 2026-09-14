@@ -272,6 +272,21 @@ impl App {
             .and_then(|&ri| self.rooms.get(ri))
     }
 
+    /// Why nothing can be typed into the chat on screen, shown where the input would be so a
+    /// narrow terminal does not cut it off like a status line.
+    pub fn read_only_reason(&self) -> Option<&'static str> {
+        if self.direct.is_some() && matches!(self.health.meta, BridgeStatus::LoggedOut(_)) {
+            return Some("signed out: ^D, then ./aio-messenger --direct login --replace");
+        }
+        let id = ConversationId(self.selected_room()?.id.clone());
+        self.direct
+            .as_ref()?
+            .store
+            .conversation(&id)
+            .is_some_and(|c| c.end_to_end_encrypted)
+            .then_some("🔒 read-only here: reply in the Messenger app")
+    }
+
     pub fn select_index(&mut self, idx: usize) {
         let vis = self.visible_indices();
         if vis.is_empty() {
@@ -1165,9 +1180,7 @@ impl App {
             .conversation(&id)
             .is_some_and(|c| c.end_to_end_encrypted)
         {
-            self.status = "End-to-end encrypted chat: Messenger's web gateway returns no \
-                           history and drops sends here, so it is read-only and may look empty"
-                .into();
+            self.status = "End-to-end encrypted: read-only, may look empty".into();
         }
         self.project_messages(&id);
         self.project_unread();
@@ -2163,6 +2176,7 @@ done
         assert_eq!(bodies, ["chào cả nhóm", "chào", "ok"]);
         assert_eq!(app.messages["222"][1].sender, direct::ME);
 
+        assert_eq!(app.read_only_reason(), None);
         // Switching to the encrypted chat: read-only, and sending is refused locally.
         app.select_index(1);
         assert!(
@@ -2170,6 +2184,16 @@ done
             "{}",
             app.status
         );
+        assert_eq!(
+            app.read_only_reason(),
+            Some("🔒 read-only here: reply in the Messenger app")
+        );
+        let health = app.health.meta.clone();
+        app.health.meta = BridgeStatus::LoggedOut("sign in again".into());
+        assert!(app
+            .read_only_reason()
+            .is_some_and(|r| r.contains("--direct login --replace")));
+        app.health.meta = health;
         app.execute_input("x".into(), false);
         assert!(app.status.starts_with("Not sent:"), "{}", app.status);
         assert!(app.messages.get("111").is_none_or(|m| m.is_empty()));
