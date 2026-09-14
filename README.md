@@ -21,7 +21,8 @@ Commands in direct mode: `/older` (or scroll up at the top) for earlier messages
 for older chats, `/retry` to send the last failed message again, `/reconnect` after the
 connector stopped, `/o` and `/s` to open or save the newest attachment (`/o 2` for the one before)
 (`~/Downloads/messenger`), `/status` for timings. `AIO_BELL=0` turns off the terminal bell
-for new messages. The chat on screen is marked read on Messenger while the terminal has focus, as the app does
+for new messages; `AIO_NOTIFY=1` also shows a desktop notification naming the chat (not the
+message) in terminals that take OSC 9, such as iTerm2, kitty, WezTerm and Ghostty. The chat on screen is marked read on Messenger while the terminal has focus, as the app does
 (`AIO_READ_RECEIPTS=0` turns that off; not yet tried on a real account). Chats you muted in Messenger show 🔕 and do not ring (read from Messenger's
 thread list; not yet tried on a real account).
 

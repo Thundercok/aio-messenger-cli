@@ -529,6 +529,9 @@ fn ring_if_owed(app: &mut App) {
     if app.take_bell() {
         let _ = out.write_all(b"\x07");
     }
+    if let Some(text) = app.take_notification() {
+        let _ = write!(out, "\x1b]9;{text}\x07");
+    }
     if let Some(text) = app.take_clipboard() {
         let _ = write!(
             out,
