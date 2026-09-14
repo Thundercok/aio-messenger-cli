@@ -34,7 +34,11 @@ pub enum SessionError {
 impl std::fmt::Display for SessionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Missing(p) => write!(f, "no saved session at {}", p.display()),
+            Self::Missing(p) => write!(
+                f,
+                "no saved session at {}: sign in with aio-messenger --direct login",
+                p.display()
+            ),
             Self::Exposed { path, mode } => write!(
                 f,
                 "{} is readable by other users (mode {mode:o}); run: chmod 600 '{}'",
@@ -233,6 +237,11 @@ mod tests {
         let dir = tempdir("load");
         let path = dir.join("session.json");
         assert!(matches!(load(&path), Err(SessionError::Missing(_))));
+        let said = load(&path).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(
+            said.ends_with("sign in with aio-messenger --direct login"),
+            "{said}"
+        );
 
         fs::write(&path, jar("100", "a").to_json()).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
