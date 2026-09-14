@@ -21,6 +21,12 @@ else
 fi
 
 step "launcher syntax"
-if command -v zsh >/dev/null 2>&1; then zsh -n "$ROOT/aio-messenger"; else echo "skipped: zsh not found"; fi
+if command -v zsh >/dev/null 2>&1; then
+  zsh -n "$ROOT/aio-messenger"
+  # --help works on a fresh machine: no setup, no build.
+  HOME=$(mktemp -d) zsh "$ROOT/aio-messenger" --help | grep -q '^usage:'
+else
+  echo "skipped: zsh not found"
+fi
 
 printf '\nall checks passed\n'
