@@ -31,6 +31,10 @@ const SEND_LABEL: &str = "46";
 const SEND_LIMITS: [(usize, Duration); 2] =
     [(5, Duration::from_secs(5)), (30, Duration::from_secs(60))];
 pub const SENDING_TOO_FAST: &str = "sending too fast: wait a few seconds, then /retry";
+pub const NOT_CONNECTED_SEND: &str =
+    "not connected to Messenger right now: /retry once it reconnects";
+pub const NOT_CONNECTED_ACTION: &str =
+    "not connected to Messenger right now: try again once it reconnects";
 pub const ACTION_TIMEOUT: Duration = Duration::from_secs(15);
 // Task labels and payloads for reactions, edits and unsends: the field sets mautrix-meta
 // sends (pkg/messagix/socket, fc00d7b). Not yet checked against a real account here.
@@ -463,7 +467,7 @@ impl Engine {
                     _ if self.closed => Some(fail(
                         "signed out of Messenger: sign in again, then restart AIO",
                     )),
-                    _ if !self.connected => Some(fail("not connected to Messenger")),
+                    _ if !self.connected => Some(fail(NOT_CONNECTED_SEND)),
                     _ if self.sending_too_fast(now) => Some(fail(SENDING_TOO_FAST)),
                     (Some(t), Some(key), WireContent::Text { text }) => {
                         let longest = SEND_LIMITS.iter().map(|l| l.1).max().unwrap_or_default();
@@ -548,7 +552,7 @@ impl Engine {
                 Some("end-to-end encrypted chat: this connector cannot change its settings")
             }
             _ if self.closed => Some("signed out of Messenger: sign in again, then restart AIO"),
-            _ if !self.connected => Some("not connected to Messenger"),
+            _ if !self.connected => Some(NOT_CONNECTED_ACTION),
             _ => None,
         };
         if let Some(why) = why {
@@ -722,7 +726,7 @@ impl Engine {
                 Some("only your own messages can be changed")
             }
             _ if self.closed => Some("signed out of Messenger: sign in again, then restart AIO"),
-            _ if !self.connected => Some("not connected to Messenger"),
+            _ if !self.connected => Some(NOT_CONNECTED_ACTION),
             _ => None,
         };
         if let Some(why) = why {
@@ -1167,6 +1171,38 @@ mod tests {
             &out.events[0],
             WireEvent::SendFailed { local: 3, .. }
         ));
+    }
+
+    #[test]
+    fn while_reconnecting_a_send_fails_with_the_way_to_send_it_later() {
+        let (mut e, now) = engine();
+        e.on_disconnected();
+        let out = e.on_command(
+            WireCommand::Send {
+                conversation: "222".into(),
+                local: 1,
+                reply_to: None,
+                mentions: vec![],
+                content: WireContent::Text { text: "x".into() },
+            },
+            now,
+            TS * 1000,
+        );
+        assert!(out.tasks.is_empty());
+        assert!(
+            matches!(&out.events[..], [WireEvent::SendFailed { error, .. }] if error == NOT_CONNECTED_SEND && error.contains("/retry"))
+        );
+        let out = e.on_command(
+            WireCommand::Mute {
+                conversation: "222".into(),
+                until_ms: -1,
+            },
+            now,
+            TS * 1000,
+        );
+        assert!(
+            matches!(&out.events[..], [WireEvent::ActionFailed { error, .. }] if error == NOT_CONNECTED_ACTION)
+        );
     }
 
     #[test]
