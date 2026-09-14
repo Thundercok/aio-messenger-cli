@@ -264,38 +264,86 @@ pub fn profile_dir() -> Result<PathBuf> {
 }
 
 fn find_chrome() -> Result<PathBuf> {
-    if let Some(p) = std::env::var_os("AIO_CHROME") {
-        return Ok(p.into());
-    }
-    for app in [
-        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-        "/Applications/Chromium.app/Contents/MacOS/Chromium",
-        "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-    ] {
-        if Path::new(app).is_file() {
-            return Ok(app.into());
+    pick_chrome(
+        std::env::var_os("AIO_CHROME"),
+        std::env::var_os("PATH").unwrap_or_default(),
+        |p| p.is_file(),
+    )
+}
+
+const MAC_BROWSERS: [&str; 3] = [
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+];
+const PATH_BROWSERS: [&str; 4] = [
+    "google-chrome",
+    "google-chrome-stable",
+    "chromium",
+    "chromium-browser",
+];
+
+fn pick_chrome(
+    chosen: Option<std::ffi::OsString>,
+    path: std::ffi::OsString,
+    exists: impl Fn(&Path) -> bool,
+) -> Result<PathBuf> {
+    if let Some(p) = chosen {
+        let p = PathBuf::from(p);
+        if !exists(&p) {
+            bail!(
+                "AIO_CHROME is set to {}, which is not a file; point it at the browser \
+                 executable itself",
+                p.display()
+            );
         }
+        return Ok(p);
     }
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    for name in [
-        "google-chrome",
-        "google-chrome-stable",
-        "chromium",
-        "chromium-browser",
-    ] {
-        if let Some(p) = std::env::split_paths(&path)
-            .map(|d| d.join(name))
-            .find(|p| p.is_file())
-        {
-            return Ok(p);
-        }
+    if let Some(app) = MAC_BROWSERS.iter().find(|a| exists(Path::new(a))) {
+        return Ok(app.into());
     }
-    bail!("no Chrome found; set AIO_CHROME to the browser executable")
+    if let Some(p) = std::env::split_paths(&path)
+        .flat_map(|d| PATH_BROWSERS.iter().map(move |n| d.join(n)))
+        .find(|p| exists(p))
+    {
+        return Ok(p);
+    }
+    bail!(
+        "sign-in needs Google Chrome or Chromium, and none was found (looked for {} in \
+         /Applications and on PATH). Install one, or set AIO_CHROME to a Chromium-based \
+         browser's executable, e.g. AIO_CHROME=/usr/bin/brave-browser",
+        PATH_BROWSERS.join(", ")
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_browser_is_explained_with_what_to_install_or_set() {
+        let none = pick_chrome(None, "/nowhere".into(), |_| false)
+            .unwrap_err()
+            .to_string();
+        assert!(none.contains("Install one, or set AIO_CHROME"), "{none}");
+        let bad = pick_chrome(Some("/opt/chrom".into()), "".into(), |_| false)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            bad.contains("AIO_CHROME is set to /opt/chrom, which is not a file"),
+            "{bad}"
+        );
+        let found = pick_chrome(None, "/a:/b".into(), |p| p == Path::new("/b/chromium")).unwrap();
+        assert_eq!(found, Path::new("/b/chromium"));
+        let mac = pick_chrome(None, "/b".into(), |p| {
+            p.starts_with("/Applications/Chromium.app") || p == Path::new("/b/chromium")
+        })
+        .unwrap();
+        assert!(
+            mac.starts_with("/Applications/Chromium.app"),
+            "the app bundle comes first"
+        );
+    }
 
     fn c(name: &str, value: &str, domain: &str) -> Value {
         json!({"name": name, "value": value, "domain": domain, "path": "/",
