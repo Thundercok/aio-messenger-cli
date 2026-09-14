@@ -732,11 +732,7 @@ pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
                     );
                 }
             } else {
-                let empty_msg = if app.rooms.is_empty() {
-                    "Loading chats…"
-                } else {
-                    "No chats in this filter (press ^T or /all)"
-                };
+                let empty_msg = app.no_chat_text();
                 f.render_widget(
                     Paragraph::new(empty_msg).style(Style::default().fg(Color::DarkGray)),
                     msg_area,
@@ -1122,6 +1118,10 @@ fn draw_messages(f: &mut Frame, app: &App, area: Rect) {
     }
 
     let Some(rid) = &app.current_room else {
+        let p = Paragraph::new(app.no_chat_text())
+            .style(Style::default().fg(Color::DarkGray))
+            .wrap(Wrap { trim: true });
+        f.render_widget(p, inner);
         return;
     };
     let Some(events) = app.messages.get(rid) else {

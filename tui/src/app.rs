@@ -80,6 +80,8 @@ pub struct App {
     pub frecency: HashMap<String, FrecencyEntry>,
     pub show_sidebar: bool,
     pub initial_chat: Option<String>,
+    /// Direct mode: the connector has sent its chat list at least once.
+    pub chats_listed: bool,
     pub focus: Focus,
     pub filter: String,
     pub platform_filter: PlatformFilter,
@@ -171,6 +173,7 @@ impl App {
             frecency,
             show_sidebar: !zen,
             initial_chat,
+            chats_listed: false,
             focus: if zen { Focus::Input } else { Focus::Chats },
             filter: String::new(),
             platform_filter,
@@ -238,6 +241,18 @@ impl App {
             spawn_health_check(Arc::clone(&app.session), app.tx.clone());
         }
         app
+    }
+
+    /// What the message area says when no chat is shown.
+    pub fn no_chat_text(&self) -> &'static str {
+        match (self.direct.is_some(), self.rooms.is_empty()) {
+            (true, true) if self.chats_listed => {
+                "No chats yet: a chat started in the Messenger app shows up here"
+            }
+            (_, true) => "Loading chats…",
+            (true, false) => "No chat matches the search",
+            (false, false) => "No chats in this filter (press ^T or /all)",
+        }
     }
 
     pub fn visible_indices(&self) -> Vec<usize> {
@@ -376,7 +391,9 @@ impl App {
 
     /// Execute one submitted input line (slash commands, login cookies, files, or text).
     pub fn execute_input(&mut self, msg: String, is_fullscreen: bool) -> CommandAction {
-        self.help = None;
+        if self.help.take().is_some() && self.status.ends_with("Enter closes it") {
+            self.status.clear();
+        }
         if self.direct.is_some() {
             // Cookie entry belongs to the Matrix bridge; direct mode never takes it here.
             self.login_mode = false;
@@ -1075,7 +1092,7 @@ impl App {
                 if r.is_ok() {
                     self.record_send(&rid);
                 }
-                r.map(|to| format!("Replying to {to}"))
+                r.map(|to| format!("Sending your reply to {to}…"))
             }
             "/react" | "/unreact" => {
                 let mut words = rest.split_whitespace();
@@ -1243,6 +1260,7 @@ impl App {
                 }
                 AppEvent::ConversationsLoaded => {
                     first_list |= self.rooms.is_empty();
+                    self.chats_listed = true;
                     rooms_changed = true;
                 }
                 AppEvent::ConversationUpdated(_) => rooms_changed = true,
@@ -1303,20 +1321,23 @@ impl App {
         if rooms_changed || !touched.is_empty() {
             self.project_rooms();
         }
-        if first_list {
+        if first_list && self.rooms.is_empty() {
+            self.status = self.no_chat_text().into();
+        } else if first_list {
             self.status = format!("{} chats", self.rooms.len());
             let vis = self.visible_indices();
-            let idx = self
-                .initial_chat
-                .take()
-                .map(|q| {
-                    let needle = fold_vi(&q);
-                    self.focus = Focus::Input;
-                    vis.iter()
-                        .position(|&ri| fold_vi(&self.rooms[ri].name).contains(&needle))
-                        .unwrap_or(0)
-                })
-                .unwrap_or(0);
+            let mut idx = 0;
+            if let Some(q) = self.initial_chat.take() {
+                let needle = fold_vi(&q);
+                self.focus = Focus::Input;
+                match vis
+                    .iter()
+                    .position(|&ri| fold_vi(&self.rooms[ri].name).contains(&needle))
+                {
+                    Some(i) => idx = i,
+                    None => self.status = format!("No chat name contains “{q}”; opened the newest"),
+                }
+            }
             self.select_index(idx);
         }
         if let Some(d) = self.direct.as_mut() {
@@ -2472,6 +2493,7 @@ done
         assert!(help.iter().any(|l| l.contains("/mute")) && help.len() > 5);
         app.execute_input("".into(), false);
         assert!(app.help.is_none(), "Enter closes the help");
+        assert!(!app.status.contains("Enter closes"), "{}", app.status);
 
         app.execute_input("/find CHAO".into(), false);
         assert!(
@@ -2692,5 +2714,84 @@ done
         app.status.clear();
         app.scroll_up(4);
         assert!(app.status.is_empty(), "one page at a time");
+    }
+
+    #[test]
+    fn an_empty_chat_list_and_a_chat_name_that_matches_nothing_are_said_plainly() {
+        use crate::aio_core::{Account, AccountId, Capabilities, ConnectorEvent, Conversation};
+        use crate::connector::HostEvent;
+        use crate::platform::Platform;
+        let make = |initial: Option<&str>| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let session = Arc::new(SessionContext::new(
+                "direct:".into(),
+                direct::ME.into(),
+                SecretString::new(String::new()),
+                false,
+                false,
+            ));
+            let mut d = Direct::with(None, rx);
+            let _ = d.store.add_account(
+                Account {
+                    id: AccountId("100".into()),
+                    platform: Platform::Messenger,
+                    display_name: "me".into(),
+                    status: ConnectionStatus::Connected,
+                },
+                std::time::Instant::now(),
+            );
+            let app = App::new_direct(
+                session,
+                true,
+                initial.map(str::to_owned),
+                PlatformFilter::All,
+                DEFAULT_INLINE_LINES,
+                d,
+            );
+            (app, tx)
+        };
+        let list = |titles: &[&str]| ConnectorEvent::Conversations {
+            account: AccountId("100".into()),
+            conversations: titles
+                .iter()
+                .enumerate()
+                .map(|(i, t)| Conversation {
+                    id: ConversationId(i.to_string()),
+                    account_id: AccountId("100".into()),
+                    platform: Platform::Messenger,
+                    title: (*t).into(),
+                    participants: vec![],
+                    last_activity_ms: 10 - i as i64,
+                    unread_count: 0,
+                    unread_known: true,
+                    end_to_end_encrypted: false,
+                    muted_until_ms: 0,
+                    capabilities: Capabilities::FULL,
+                })
+                .collect(),
+        };
+        let send = |tx: &std::sync::mpsc::Sender<_>, e| {
+            tx.send((std::time::Instant::now(), HostEvent::Event(e)))
+                .unwrap()
+        };
+
+        let (mut app, tx) = make(None);
+        assert_eq!(app.no_chat_text(), "Loading chats…");
+        send(&tx, list(&[]));
+        app.handle_events();
+        assert!(app.no_chat_text().starts_with("No chats yet"));
+        assert_eq!(app.status, app.no_chat_text());
+
+        let (mut app, tx) = make(Some("Lam"));
+        send(&tx, list(&["Mẹ", "Lan"]));
+        app.handle_events();
+        assert_eq!(app.status, "No chat name contains “Lam”; opened the newest");
+        assert_eq!(app.current_room.as_deref(), Some("0"));
+
+        let (mut app, tx) = make(Some("lan"));
+        send(&tx, list(&["Mẹ", "Lan"]));
+        app.handle_events();
+        assert_eq!(app.status, "2 chats");
+        assert_eq!(app.current_room.as_deref(), Some("1"));
     }
 }
