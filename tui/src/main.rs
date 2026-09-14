@@ -154,16 +154,26 @@ fn connector_program() -> String {
         .unwrap_or_else(|| "aio-messenger-connector".into())
 }
 
+/// What to tell someone whose connector would not start: the cause, and the one step that
+/// fixes the usual causes.
+fn connector_start_error(program: &str, e: &io::Error) -> String {
+    let fix = match e.kind() {
+        io::ErrorKind::NotFound => {
+            ": it is not built yet. ./aio-messenger --direct builds it, or run cargo build \
+             --release in connectors/messenger, or set AIO_MESSENGER_CONNECTOR to its path"
+        }
+        io::ErrorKind::PermissionDenied => ": it is not executable (chmod +x it)",
+        _ => "",
+    };
+    format!("cannot start the Messenger connector ({program}): {e}{fix}")
+}
+
 /// Messenger through the connector. Loads no Matrix token and starts no Matrix thread; the
 /// session context exists only because the renderer asks it who "me" is.
 fn run_direct(opts: &work_client::CliOptions) -> io::Result<()> {
     let program = connector_program();
-    let host = direct::Direct::start(&program, &["run".to_string()]).map_err(|e| {
-        io::Error::new(
-            e.kind(),
-            format!("cannot start the Messenger connector ({program}): {e}"),
-        )
-    })?;
+    let host = direct::Direct::start(&program, &["run".to_string()])
+        .map_err(|e| io::Error::new(e.kind(), connector_start_error(&program, &e)))?;
     let session = Arc::new(SessionContext::new(
         "direct:".into(),
         direct::ME.into(),
@@ -197,4 +207,26 @@ fn run_direct(opts: &work_client::CliOptions) -> io::Result<()> {
     // Dropping the app stops the connector (shutdown, then kill after 2 s).
     drop(app);
     res
+}
+
+#[cfg(test)]
+mod connector_error_tests {
+    use super::connector_start_error;
+    use std::io;
+
+    #[test]
+    fn a_missing_connector_says_how_to_build_it() {
+        let e = io::Error::from(io::ErrorKind::NotFound);
+        let msg = connector_start_error("aio-messenger-connector", &e);
+        assert!(msg.contains("not built yet"), "{msg}");
+        assert!(msg.contains("./aio-messenger --direct"), "{msg}");
+        assert!(msg.contains("AIO_MESSENGER_CONNECTOR"), "{msg}");
+        let e = io::Error::from(io::ErrorKind::PermissionDenied);
+        assert!(connector_start_error("x", &e).contains("chmod +x"));
+        let e = io::Error::other("boom");
+        assert_eq!(
+            connector_start_error("x", &e),
+            "cannot start the Messenger connector (x): boom"
+        );
+    }
 }
