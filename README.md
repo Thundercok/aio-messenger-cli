@@ -50,6 +50,7 @@ Type a message and press Enter to send it. Commands start with `/`; `/help` list
 
 - `/reply TEXT` answers the newest message from someone else.
 - `/react 👍` reacts to that message; `/react 👍 3` to the third newest; `/unreact [N]` removes yours.
+  Messenger's own reactions also go by name: `/react like`, `love`, `haha`, `wow`, `sad`, `angry`.
 - `/edit TEXT` changes your newest sent message; `/unsend` (typed twice within 10 s) removes it for everyone.
 - In a group, `@name` tags a member (a whole name, or one word that only one member's name has, like `@lan`); Tab after `@` and a few letters completes the name. Not yet tried on a real account.
 - `/delete [N]` (typed twice within 10 s) removes the newest (or N-th newest) message from your view only; the others keep it. Not yet tried on a real account.
