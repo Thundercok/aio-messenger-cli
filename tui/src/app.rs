@@ -27,7 +27,7 @@ pub const DEFAULT_INLINE_LINES: u16 = 10;
 /// What /help shows in direct mode, one entry per line, most used first.
 pub const DIRECT_HELP: [&str; 10] = [
     "Type a message and press Enter · Alt+Enter new line · a paste keeps its line breaks",
-    "/reply TEXT · /react 👍 [N] · /unreact [N] · /edit TEXT · /unsend (type it twice)",
+    "/reply TEXT · /react 👍 [N] · /unreact [N] · /edit TEXT · /unsend · /delete [N] (type twice)",
     "/o [N] open · /s [N] save an attachment · /link [N] open a link · /copy [N] copy text",
     "N counts back from the newest message: 1 is the newest, 2 the one before",
     "/find TEXT search the loaded messages · /older earlier messages · /more older chats",
@@ -98,6 +98,7 @@ pub struct App {
     bell: bool,
     /// A first `/unsend`: which message, in which chat, until when a second one confirms.
     unsend_armed: Option<(String, crate::aio_core::MessageId, std::time::Instant)>,
+    delete_armed: Option<(String, crate::aio_core::MessageId, std::time::Instant)>,
     /// Text for the terminal's clipboard (OSC 52), written with the next frame.
     clipboard: Option<String>,
     /// A desktop notification owed to the terminal (`AIO_NOTIFY=1`): the chat's name only.
@@ -180,6 +181,7 @@ impl App {
             focused: true,
             bell: false,
             unsend_armed: None,
+            delete_armed: None,
             clipboard: None,
             notification: None,
         }
@@ -920,7 +922,7 @@ impl App {
                     }
                 }
             }
-            "/react" | "/unreact" | "/reply" | "/edit" | "/unsend" => {
+            "/react" | "/unreact" | "/reply" | "/edit" | "/unsend" | "/delete" => {
                 let Some(rid) = self.current_room.clone() else {
                     return true;
                 };
@@ -1000,6 +1002,9 @@ impl App {
         if cmd != "/unsend" {
             self.unsend_armed = None;
         }
+        if cmd != "/delete" {
+            self.delete_armed = None;
+        }
         let res = match cmd {
             "/reply" if rest.is_empty() => Err("type the reply after /reply".into()),
             "/reply" => {
@@ -1035,6 +1040,32 @@ impl App {
             }
             "/edit" if rest.is_empty() => Err("type the new text after /edit".into()),
             "/edit" => d.edit_last(&id, rest).map(|m| format!("Changing {m}…")),
+            "/delete" => {
+                let now = std::time::Instant::now();
+                match self.delete_armed.take() {
+                    Some((r, m, until)) if r == rid && now < until => d
+                        .delete_for_me(&id, m)
+                        .map(|()| "Removing it from your view; the others still see it…".into()),
+                    _ => {
+                        let which = match rest {
+                            "" => Ok(Target::Nth(1)),
+                            n => match n.parse::<usize>() {
+                                Ok(n) if n >= 1 => Ok(Target::Nth(n)),
+                                _ => Err("N counts back from the newest message: 1, 2, 3…".into()),
+                            },
+                        };
+                        which.and_then(|w| d.target(&id, w)).map(|m| {
+                            let what = direct::preview(m);
+                            self.delete_armed =
+                                Some((rid, m.id.clone(), now + std::time::Duration::from_secs(10)));
+                            format!(
+                                "Type /delete again within 10 s to remove {what} from your view \
+                                 (the others keep it; /unsend removes your own for everyone)"
+                            )
+                        })
+                    }
+                }
+            }
             _ => {
                 let now = std::time::Instant::now();
                 match self.unsend_armed.take() {
@@ -1146,6 +1177,7 @@ impl App {
                         "react" => "Reaction",
                         "edit" => "Edit",
                         "unsend" => "Unsend",
+                        "delete_for_me" => "Delete",
                         "mute" => "Mute change",
                         _ => "Action",
                     };
@@ -1986,6 +2018,7 @@ while IFS= read -r line; do
     *'"cmd":"edit"'*'"mid.5"'*) echo '{{"v":1,"event":"received","message":{{"id":"mid.5","conversation":"222","sender":{{"id":"100","name":"Me"}},"from_me":true,"ts_ms":40,"content":{{"type":"text","text":"ừ nhé"}},"reply_to":"mid.1","edited":true}}}}' ;;
     *'"cmd":"mute"'*'"until_ms":-1'*) echo '{{"v":1,"event":"conversation_updated","conversation":{{"id":"222","title":"Team","is_group":true,"last_activity_ms":20,"muted_until_ms":-1,"capabilities":{FULL}}}}}' ;;
     *'"cmd":"mute"'*) echo '{{"v":1,"event":"action_failed","conversation":"222","message":"","action":"mute","error":"Messenger did not confirm it in time; it may still apply"}}' ;;
+    *'"cmd":"delete_for_me"'*'"mid.0"'*) echo '{{"v":1,"event":"removed","conversation":"222","message":"mid.0"}}' ;;
     *'"cmd":"unsend"'*'"mid.5"'*) echo '{{"v":1,"event":"received","message":{{"id":"mid.5","conversation":"222","sender":{{"id":"100","name":"Me"}},"from_me":true,"ts_ms":40,"content":{{"type":"unsupported","kind":"unsent"}}}}}}' ;;
     *'"cmd":"shutdown"'*) exit 0 ;;
   esac
@@ -2149,6 +2182,23 @@ done
         app.execute_input("/unsend".into(), false);
         assert!(app.status.contains("Removing it"), "{}", app.status);
         wait(&mut app, "the unsend", &|a| last(a).contains("removed"));
+
+        // Oldest of the three: your "của tôi". Typed once it only asks.
+        app.execute_input("/delete 3".into(), false);
+        assert!(
+            app.status.contains("your “của tôi”") && app.status.contains("again within 10 s"),
+            "{}",
+            app.status
+        );
+        assert_eq!(app.messages["222"].len(), 3);
+        app.execute_input("/delete".into(), false);
+        assert!(
+            app.status.starts_with("Removing it from your view"),
+            "{}",
+            app.status
+        );
+        wait(&mut app, "the removal", &|a| a.messages["222"].len() == 2);
+        assert!(app.messages["222"].iter().all(|m| m.body != "của tôi"));
         drop(app);
     }
 

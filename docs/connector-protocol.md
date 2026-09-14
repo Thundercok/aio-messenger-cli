@@ -24,6 +24,7 @@ encoder generated.
 | `react` | `conversation`, `message`, `emoji` (empty removes this account's reaction) | `reaction` from this account, or `action_failed` |
 | `edit` | `conversation`, `message` (one of this account's), `text` | `received` with `edited`, or `action_failed` |
 | `unsend` | `conversation`, `message` (one of this account's) | `received` with `unsupported` kind `unsent`, or `action_failed` |
+| `delete_for_me` | `conversation`, `message` (anyone's) | `removed`, or `action_failed` with action `delete_for_me` |
 | `mute` | `conversation`, `until_ms` (negative: until turned on; 0: on now; else the end in ms) | `conversation_updated` with that `muted_until_ms`, or `action_failed` with action `mute` and an empty `message` |
 | `mark_read` | `conversation`, `up_to_ms` | nothing; ignored where `open_marks_read` is false or the time is not newer than the last one |
 | `shutdown` | | the connector emits `status disconnected` and exits 0 |
@@ -43,9 +44,10 @@ AIO closes stdin and kills the process 2 s after `shutdown` if it has not exited
 | `send_confirmed` | `conversation`, `local`, `id` (server id), `ts_ms` |
 | `send_failed` | `conversation`, `local`, `error` |
 | `reaction` | `conversation`, `message`, `actor`, `emoji`: replaces that actor's earlier reaction; empty `emoji` removes it |
+| `removed` | `conversation`, `message`: gone from this account's view (deleted for you, here or on another device) |
 | `read_by` | `conversation`, `reader`, `up_to_ms`: another person has read the chat up to that message time; sent when it moves forward, never for this account |
 | `typing` | `conversation`, `sender`, `typing`: another person started or stopped typing. Messenger repeats `true` about every 3 s, so a host drops it after a few seconds without one |
-| `action_failed` | `conversation`, `message` (empty for `mute`), `action` (`react`, `edit`, `unsend`, `mute`), `error`: refused, or not confirmed within 15 s |
+| `action_failed` | `conversation`, `message` (empty for `mute`), `action` (`react`, `edit`, `unsend`, `delete_for_me`, `mute`), `error`: refused, or not confirmed within 15 s |
 
 A conversation is `id`, `title` (optional; a 1:1 chat without one is named after its peer),
 `participants` (`id`, optional `name`), `last_activity_ms`, `unread` (optional: when absent AIO

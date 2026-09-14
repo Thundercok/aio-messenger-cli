@@ -45,6 +45,7 @@ Type a message and press Enter to send it. Commands start with `/`; `/help` list
 - `/reply TEXT` answers the newest message from someone else.
 - `/react 👍` reacts to that message; `/react 👍 3` to the third newest; `/unreact [N]` removes yours.
 - `/edit TEXT` changes your newest sent message; `/unsend` (typed twice within 10 s) removes it for everyone.
+- `/delete [N]` (typed twice within 10 s) removes the newest (or N-th newest) message from your view only; the others keep it. Not yet tried on a real account.
 - `/o` and `/s` open or save the newest attachment (`/o 2` for the one before) to `~/Downloads/messenger`.
 - `/link [N]` opens the newest (or N-th newest) link in the chat; `/copy [N]` copies a message's text through the terminal (OSC 52).
 - `/find TEXT` looks through the loaded messages of the chat, ignoring case and Vietnamese marks, and shows how far back each match is, for `/copy N` or `/react 👍 N`.

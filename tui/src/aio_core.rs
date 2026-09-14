@@ -198,6 +198,11 @@ pub enum ConnectorEvent {
         actor: String,
         emoji: String,
     },
+    /// The message is gone from this account's view.
+    Removed {
+        conversation: ConversationId,
+        message: MessageId,
+    },
     /// `reader` read the chat up to `up_to_ms`.
     ReadBy {
         conversation: ConversationId,
@@ -252,6 +257,11 @@ pub enum Command {
         text: String,
     },
     Unsend {
+        conversation: ConversationId,
+        message: MessageId,
+    },
+    /// Out of your own view only; the others still see it.
+    DeleteForMe {
         conversation: ConversationId,
         message: MessageId,
     },
@@ -893,6 +903,19 @@ impl Store {
                 vec![Change::Messages(conversation)]
             }
             // Nothing to change in the model; the host tells the user.
+            ConnectorEvent::Removed {
+                conversation,
+                message,
+            } => {
+                let Some(c) = self.conversations.get_mut(&conversation) else {
+                    return vec![];
+                };
+                if !c.ids.remove(&message) {
+                    return vec![];
+                }
+                c.messages.retain(|m| m.id != message);
+                vec![Change::Messages(conversation)]
+            }
             ConnectorEvent::ReadBy {
                 conversation,
                 reader,

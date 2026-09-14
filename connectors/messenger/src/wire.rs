@@ -153,6 +153,11 @@ pub enum WireEvent {
         actor: String,
         emoji: String,
     },
+    /// A message is gone from this account's view (deleted for you, here or elsewhere).
+    Removed {
+        conversation: String,
+        message: String,
+    },
     /// `reader` has read the chat up to `up_to_ms` (a message time). Not sent for you.
     ReadBy {
         conversation: String,
@@ -212,6 +217,12 @@ pub enum WireCommand {
     /// Removes one of this account's messages for everyone; arrives as `received` with
     /// unsupported kind `unsent`, or `action_failed`.
     Unsend {
+        conversation: String,
+        message: String,
+    },
+    /// Removes any message from this account's view only; arrives as `removed`, or
+    /// `action_failed` with action `delete_for_me`.
+    DeleteForMe {
         conversation: String,
         message: String,
     },
@@ -312,6 +323,14 @@ mod tests {
         assert_eq!(
             decode(r#"{"v":1,"cmd":"unsend","conversation":"7","message":"mid.1"}"#).unwrap(),
             WireCommand::Unsend {
+                conversation: "7".into(),
+                message: "mid.1".into(),
+            }
+        );
+        assert_eq!(
+            decode(r#"{"v":1,"cmd":"delete_for_me","conversation":"7","message":"mid.1"}"#)
+                .unwrap(),
+            WireCommand::DeleteForMe {
                 conversation: "7".into(),
                 message: "mid.1".into(),
             }
@@ -488,6 +507,10 @@ pub mod sample {
                 message: "mid.1".into(),
                 actor: "100".into(),
                 emoji: String::new(),
+            },
+            WireEvent::Removed {
+                conversation: "222".into(),
+                message: "mid.3".into(),
             },
             WireEvent::ReadBy {
                 conversation: "222".into(),

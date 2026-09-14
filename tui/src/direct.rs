@@ -338,6 +338,7 @@ impl Direct {
                         AppEvent::ConnectionChanged(status.clone())
                     }
                     ConnectorEvent::Reaction { conversation, .. }
+                    | ConnectorEvent::Removed { conversation, .. }
                     | ConnectorEvent::ReadBy { conversation, .. }
                     | ConnectorEvent::Typing { conversation, .. } => {
                         AppEvent::MessageReceived(conversation.clone())
@@ -561,6 +562,14 @@ impl Direct {
         })
     }
 
+    /// Out of your own view only; the others still see it.
+    pub fn delete_for_me(&mut self, id: &ConversationId, message: MessageId) -> Result<(), String> {
+        self.act(Command::DeleteForMe {
+            conversation: id.clone(),
+            message,
+        })
+    }
+
     /// Notifications for `id` off until `until_ms` (negative: until turned on; 0: on now).
     pub fn mute(&mut self, id: &ConversationId, until_ms: i64) -> Result<(), String> {
         self.act(Command::Mute {
@@ -580,6 +589,7 @@ impl Direct {
         let (Command::React { conversation, .. }
         | Command::Edit { conversation, .. }
         | Command::Unsend { conversation, .. }
+        | Command::DeleteForMe { conversation, .. }
         | Command::Mute { conversation, .. }) = &cmd
         else {
             return Err("not an action on a chat".into());
