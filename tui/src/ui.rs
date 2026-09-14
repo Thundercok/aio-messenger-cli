@@ -141,6 +141,12 @@ fn handle_readline_key(app: &mut App, key: &KeyEvent) -> bool {
             app.insert_newline();
             true
         }
+        // ^J is a line feed in every terminal; Alt+Enter reaches us only where Option/Alt
+        // is set to send Esc, so without that a half-typed message would go out.
+        KeyCode::Char('j') if ctrl => {
+            app.insert_newline();
+            true
+        }
         _ => false,
     }
 }
@@ -1518,6 +1524,33 @@ pub fn run_fullscreen(app: &mut App) -> io::Result<UiExit> {
 mod tests {
     use super::*;
     use crate::work_client::{SecretString, DEFAULT_HOMESERVER, DEFAULT_USER_ID};
+
+    #[test]
+    fn ctrl_j_and_alt_enter_both_start_a_new_line() {
+        let session = std::sync::Arc::new(SessionContext::new(
+            DEFAULT_HOMESERVER.into(),
+            DEFAULT_USER_ID.into(),
+            SecretString::new(String::new()),
+            false,
+            false,
+        ));
+        let mut app = App::new_without_threads(
+            session,
+            true,
+            None,
+            PlatformFilter::All,
+            crate::app::DEFAULT_INLINE_LINES,
+        );
+        app.input = "ab".into();
+        app.cursor_byte = 2;
+        let ctrl_j = KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL);
+        assert!(handle_readline_key(&mut app, &ctrl_j));
+        let alt_enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT);
+        assert!(handle_readline_key(&mut app, &alt_enter));
+        assert_eq!(app.input, "ab\n\n");
+        let plain_j = KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE);
+        assert!(!handle_readline_key(&mut app, &plain_j));
+    }
 
     #[test]
     fn wrapped_messages_keep_their_indent_and_fit_the_width() {
