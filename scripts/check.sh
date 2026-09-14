@@ -30,6 +30,9 @@ if command -v zsh >/dev/null 2>&1; then
   : >"$tmp/connector.log"
   AIO_MESSENGER_SESSION="$tmp/session.json" AIO_CONNECTOR_LOG="$tmp/connector.log" \
     zsh "$ROOT/aio-messenger" --direct doctor 2>/dev/null | grep -q '^result:    not signed in yet'
+  # Once built, starting prints nothing of cargo's (it would sit above the docked TUI).
+  out=$(AIO_MESSENGER_SESSION="$tmp/session.json" zsh "$ROOT/aio-messenger" --direct path 2>&1)
+  [ "$out" = "$tmp/session.json" ] || { echo "launcher printed: $out"; exit 1; }
   rm -rf "$tmp"
 else
   echo "skipped: zsh not found"
