@@ -32,6 +32,13 @@ pub struct WireMedia {
     pub path: Option<String>,
 }
 
+/// A person tagged in a sent text, written there as `@` and `name`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct WireMention {
+    pub id: String,
+    pub name: String,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct WireParticipant {
     pub id: String,
@@ -197,6 +204,9 @@ pub enum WireCommand {
         /// Sends the text as a reply to this message.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reply_to: Option<String>,
+        /// People the text tags: each one's `@name` appears in the text, in this order.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        mentions: Vec<WireMention>,
     },
     /// Older conversations than the ones listed; they arrive as `conversation_updated`.
     LoadMoreConversations,
@@ -309,6 +319,7 @@ mod tests {
                 local: 1,
                 content: WireContent::Text { text: "a".into() },
                 reply_to: None,
+                mentions: vec![],
             }
         );
         assert_eq!(
@@ -325,6 +336,22 @@ mod tests {
             WireCommand::Unsend {
                 conversation: "7".into(),
                 message: "mid.1".into(),
+            }
+        );
+        assert_eq!(
+            decode(r#"{"v":1,"cmd":"send","conversation":"7","local":2,"content":{"type":"text","text":"@Lan hi"},"mentions":[{"id":"200","name":"Lan"}]}"#)
+                .unwrap(),
+            WireCommand::Send {
+                conversation: "7".into(),
+                local: 2,
+                content: WireContent::Text {
+                    text: "@Lan hi".into()
+                },
+                reply_to: None,
+                mentions: vec![WireMention {
+                    id: "200".into(),
+                    name: "Lan".into()
+                }],
             }
         );
         assert_eq!(

@@ -62,6 +62,13 @@ pub struct WireParticipant {
     pub name: Option<String>,
 }
 
+/// A person tagged in a sent text, written there as `@` and `name`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct WireMention {
+    pub id: String,
+    pub name: String,
+}
+
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 pub struct WireConversation {
     pub id: String,
@@ -222,6 +229,8 @@ pub enum WireCommand {
         content: WireContent,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reply_to: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        mentions: Vec<WireMention>,
     },
     LoadMoreConversations,
     React {
@@ -427,11 +436,19 @@ pub fn command_to_wire(cmd: Command) -> WireCommand {
             local,
             content,
             reply_to,
+            mentions,
         } => WireCommand::Send {
             conversation: conversation.0,
             local: local.0,
             content: content_to_wire(content),
             reply_to: reply_to.map(|m| m.0),
+            mentions: mentions
+                .into_iter()
+                .map(|p| WireMention {
+                    id: p.id,
+                    name: p.display_name,
+                })
+                .collect(),
         },
         Command::LoadMoreConversations { .. } => WireCommand::LoadMoreConversations,
         Command::React {
@@ -1004,6 +1021,7 @@ mod tests {
             local: LocalId(4),
             content: MessageContent::Text("hi".into()),
             reply_to: None,
+            mentions: vec![],
         });
         let line = serde_json::to_string(&Envelope { v: 1, body: &cmd }).unwrap();
         assert_eq!(
@@ -1025,8 +1043,22 @@ mod tests {
                 local: LocalId(5),
                 content: MessageContent::Text("ok".into()),
                 reply_to: Some(mid()),
+                mentions: vec![],
             }),
             r#"{"v":1,"cmd":"send","conversation":"2","local":5,"content":{"type":"text","text":"ok"},"reply_to":"mid.9"}"#
+        );
+        assert_eq!(
+            line(Command::Send {
+                conversation: conv(),
+                local: LocalId(6),
+                content: MessageContent::Text("@Lan ok".into()),
+                reply_to: None,
+                mentions: vec![Participant {
+                    id: "200".into(),
+                    display_name: "Lan".into(),
+                }],
+            }),
+            r#"{"v":1,"cmd":"send","conversation":"2","local":6,"content":{"type":"text","text":"@Lan ok"},"mentions":[{"id":"200","name":"Lan"}]}"#
         );
         assert_eq!(
             line(Command::React {

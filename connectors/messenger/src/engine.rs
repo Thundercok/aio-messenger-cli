@@ -18,7 +18,7 @@ use messenger_client::{ls, ops};
 use serde_json::Value;
 
 use crate::map::{self, Directory};
-use crate::wire::{WireCommand, WireContent, WireEvent, WireMessage};
+use crate::wire::{WireCommand, WireContent, WireEvent, WireMention, WireMessage};
 
 /// Messages remembered so a later edit, which names only the message, can be placed.
 const KNOWN_MESSAGES: usize = 5_000;
@@ -154,13 +154,15 @@ pub fn fetch_older_threads(sync_group: u8, reference_key: i64, reference_ms: i64
 }
 
 /// `LSSendMessage`'s task payload as Beirun/messenger-cli builds it (text only); a reply
-/// adds `reply_metadata` as mautrix-meta fills it (source type 1, reply type 0).
+/// adds `reply_metadata` as mautrix-meta fills it (source type 1, reply type 0), and tags
+/// add `mention_data` (see [`mention_data`]).
 pub fn send_task(
     thread_key: i64,
     text: &str,
     sync_group: u8,
     otid_us: i64,
     reply_to: Option<&str>,
+    mentions: &[WireMention],
 ) -> Value {
     let has_links = text.contains("http://") || text.contains("https://");
     let mut task = serde_json::json!({
@@ -182,7 +184,45 @@ pub fn send_task(
             "reply_type": 0,
         });
     }
+    if let Some(data) = mention_data(text, mentions) {
+        task["mention_data"] = data;
+    }
     task
+}
+
+/// `SendMessageTask.mention_data` as mautrix-meta writes it (socket/threads.go
+/// `MentionData`, textfmt/from-matrix.go): four comma-separated lists of ids, offsets and
+/// lengths of each `@name` in the text, counted in UTF-16 units, and type `p` (a person).
+/// Each tag is looked for after the previous one; one whose `@name` is not in the text, or
+/// whose id is not a number, is left out. None when no tag is left.
+pub fn mention_data(text: &str, mentions: &[WireMention]) -> Option<Value> {
+    let mut ids = Vec::new();
+    let mut offsets = Vec::new();
+    let mut lengths = Vec::new();
+    let mut from = 0;
+    for m in mentions {
+        if m.id.is_empty() || !m.id.bytes().all(|b| b.is_ascii_digit()) || m.name.is_empty() {
+            continue;
+        }
+        let tag = format!("@{}", m.name);
+        let Some(at) = text[from..].find(&tag).map(|i| i + from) else {
+            continue;
+        };
+        ids.push(m.id.clone());
+        offsets.push(text[..at].encode_utf16().count().to_string());
+        lengths.push(tag.encode_utf16().count().to_string());
+        from = at + tag.len();
+    }
+    if ids.is_empty() {
+        return None;
+    }
+    let types = vec!["p"; ids.len()];
+    Some(serde_json::json!({
+        "mention_ids": ids.join(","),
+        "mention_offsets": offsets.join(","),
+        "mention_lengths": lengths.join(","),
+        "mention_types": types.join(","),
+    }))
 }
 
 /// `SendReactionTask`; an empty `emoji` removes this account's reaction.
@@ -382,6 +422,7 @@ impl Engine {
                 local,
                 content,
                 reply_to,
+                mentions,
             } => {
                 let fail = |error: &str| WireEvent::SendFailed {
                     conversation: conversation.clone(),
@@ -415,6 +456,7 @@ impl Engine {
                                 t.sync_group,
                                 wall_us,
                                 reply_to.as_deref(),
+                                &mentions,
                             ),
                         });
                         self.sends.push(PendingSend {
@@ -997,6 +1039,7 @@ mod tests {
                     conversation: conv.into(),
                     local: 1,
                     reply_to: None,
+                    mentions: vec![],
                     content: WireContent::Text { text: "hi".into() },
                 },
                 now,
@@ -1015,6 +1058,7 @@ mod tests {
                 conversation: "222".into(),
                 local: 7,
                 reply_to: None,
+                mentions: vec![],
                 content: WireContent::Text {
                     text: "xin chào".into(),
                 },
@@ -1072,6 +1116,7 @@ mod tests {
             conversation: "222".into(),
             local,
             reply_to: None,
+            mentions: vec![],
             content: WireContent::Text { text: "x".into() },
         };
         e.on_command(send(1), now, TS * 1000);
@@ -1148,6 +1193,7 @@ mod tests {
                 conversation: "222".into(),
                 local: 9,
                 reply_to: None,
+                mentions: vec![],
                 content: WireContent::Text { text: "ok".into() },
             },
             now,
@@ -1212,6 +1258,7 @@ mod tests {
                 conversation: "222".into(),
                 local: 3,
                 reply_to: None,
+                mentions: vec![],
                 content: WireContent::Text {
                     text: "  hai\r\ndòng ".into(),
                 },
@@ -1321,6 +1368,7 @@ mod tests {
                 conversation: "222".into(),
                 local: 1,
                 reply_to: Some("mid.1".into()),
+                mentions: vec![],
                 content: WireContent::Text { text: "ừ".into() },
             },
         );
@@ -1328,8 +1376,59 @@ mod tests {
         assert_eq!(p["reply_metadata"]["reply_source_id"], "mid.1");
         assert_eq!(p["reply_metadata"]["reply_source_type"], 1);
         assert_eq!(p["reply_metadata"]["reply_type"], 0);
-        let plain = send_task(222, "x", 1, 1, None);
+        let plain = send_task(222, "x", 1, 1, None, &[]);
         assert!(plain.get("reply_metadata").is_none());
+    }
+
+    #[test]
+    fn tags_are_counted_in_utf16_units_in_text_order_and_missing_ones_are_dropped() {
+        let tag = |id: &str, name: &str| WireMention {
+            id: id.into(),
+            name: name.into(),
+        };
+        // "😀" is two UTF-16 units, "ầ" one: offsets count units, not bytes or chars.
+        let text = "😀 chào @Trần Lan và @Minh, @Lan ơi";
+        let d = mention_data(
+            text,
+            &[
+                tag("200", "Trần Lan"),
+                tag("300", "Minh"),
+                tag("400", "Hoa"),
+                tag("x9", "Lan"),
+                tag("500", "Lan"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(d["mention_ids"], "200,300,500");
+        assert_eq!(d["mention_offsets"], "8,21,28");
+        assert_eq!(d["mention_lengths"], "9,5,4");
+        assert_eq!(d["mention_types"], "p,p,p");
+        assert!(mention_data("no tags here", &[tag("200", "Lan")]).is_none());
+        assert!(mention_data("hi", &[]).is_none());
+
+        let (mut e, now) = engine();
+        let out = e.on_command(
+            WireCommand::Send {
+                conversation: "222".into(),
+                local: 3,
+                content: WireContent::Text {
+                    text: "@Lan xem nhé".into(),
+                },
+                reply_to: None,
+                mentions: vec![tag("200", "Lan")],
+            },
+            now,
+            TS * 1000,
+        );
+        let p = &out.tasks[0].payload;
+        assert_eq!(p["mention_data"]["mention_ids"], "200");
+        assert_eq!(p["mention_data"]["mention_offsets"], "0");
+        assert_eq!(p["mention_data"]["mention_lengths"], "4");
+        assert!(
+            send_task(222, "x", 1, 1, None, &[])
+                .get("mention_data")
+                .is_none()
+        );
     }
 
     #[test]
@@ -1566,6 +1665,7 @@ mod tests {
                 conversation: "222".into(),
                 local: 1,
                 reply_to: None,
+                mentions: vec![],
                 content: WireContent::Text { text: "x".into() },
             },
             now,

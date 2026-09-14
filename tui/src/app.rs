@@ -25,8 +25,9 @@ pub const MIN_INLINE_LINES: u16 = 6;
 pub const DEFAULT_INLINE_LINES: u16 = 10;
 
 /// What /help shows in direct mode, one entry per line, most used first.
-pub const DIRECT_HELP: [&str; 10] = [
+pub const DIRECT_HELP: [&str; 11] = [
     "Type a message and press Enter · Alt+Enter new line · a paste keeps its line breaks",
+    "In a group, @name tags someone; Tab after @ and a few letters completes the name",
     "/reply TEXT · /react 👍 [N] · /unreact [N] · /edit TEXT · /unsend · /delete [N] (type twice)",
     "/o [N] open · /s [N] save an attachment · /link [N] open a link · /copy [N] copy text",
     "N counts back from the newest message: 1 is the newest, 2 the one before",
@@ -1335,6 +1336,55 @@ impl App {
     }
 
     /// "Lan is typing…" for the chat on screen, while someone is.
+    /// Tab after `@` and the start of a member's name, in a direct-mode group: one fitting
+    /// member completes to `@` and their whole name; several are listed on the status line.
+    /// False when there is no `@` word at the cursor, so Tab keeps its other meaning.
+    pub fn complete_mention(&mut self) -> bool {
+        let Some(d) = self.direct.as_ref() else {
+            return false;
+        };
+        let Some(cur) = self.current_room.clone() else {
+            return false;
+        };
+        let before = &self.input[..self.cursor_byte];
+        let Some(at) = before.rfind('@') else {
+            return false;
+        };
+        let starts = before[..at]
+            .chars()
+            .last()
+            .is_none_or(|c| c.is_whitespace() || c == '(');
+        let typed = &before[at + 1..];
+        if !starts || typed.chars().any(|c| !c.is_alphanumeric()) {
+            return false;
+        }
+        let names: Vec<String> = d
+            .store
+            .conversation(&ConversationId(cur))
+            .map(|c| mention_candidates(&c.participants, typed))
+            .unwrap_or_default();
+        match names.as_slice() {
+            [] => {
+                self.status = format!("Nobody in this chat has a name starting “{typed}”");
+            }
+            [one] => {
+                let done = format!("@{one} ");
+                self.input.replace_range(at..self.cursor_byte, &done);
+                self.cursor_byte = at + done.len();
+            }
+            many => {
+                let shown: Vec<&str> = many.iter().take(5).map(String::as_str).collect();
+                let more = many.len().saturating_sub(5);
+                self.status = if more > 0 {
+                    format!("Tab: type more of {} … and {more} more", shown.join(", "))
+                } else {
+                    format!("Tab: type more of {}", shown.join(", "))
+                };
+            }
+        }
+        true
+    }
+
     pub fn typing_text(&self) -> Option<String> {
         let d = self.direct.as_ref()?;
         let id = ConversationId(self.current_room.clone()?);
@@ -1580,6 +1630,26 @@ fn direct_error_text(e: &AppError) -> String {
         },
         AppError::Core(why) => format!("Error: {why}"),
     }
+}
+
+/// Display names of members whose name, or a word of it, starts with `typed` (any case),
+/// named members only, sorted and without repeats.
+fn mention_candidates(people: &[crate::aio_core::Participant], typed: &str) -> Vec<String> {
+    let typed: String = typed.to_lowercase();
+    let mut out: Vec<String> = people
+        .iter()
+        .filter(|p| !p.display_name.trim().is_empty() && p.display_name != p.id)
+        .filter(|p| {
+            p.display_name.to_lowercase().starts_with(&typed)
+                || p.display_name
+                    .split_whitespace()
+                    .any(|w| w.to_lowercase().starts_with(&typed))
+        })
+        .map(|p| p.display_name.clone())
+        .collect();
+    out.sort_by_key(|n| n.to_lowercase());
+    out.dedup();
+    out
 }
 
 #[cfg(test)]
@@ -2004,7 +2074,7 @@ done
         let script = format!(
             r#"echo '{{"v":1,"event":"hello","platform":"messenger","account":"100"}}'
 echo '{{"v":1,"event":"status","status":"connected"}}'
-echo '{{"v":1,"event":"conversations","conversations":[{{"id":"222","title":"Team","is_group":true,"last_activity_ms":20,"participants":[{{"id":"200","name":"Lan"}}],"capabilities":{FULL}}}]}}'
+echo '{{"v":1,"event":"conversations","conversations":[{{"id":"222","title":"Team","is_group":true,"last_activity_ms":20,"participants":[{{"id":"200","name":"Lan"}},{{"id":"300","name":"Minh Anh"}}],"capabilities":{FULL}}}]}}'
 while IFS= read -r line; do
   case "$line" in
     *'"cmd":"load_history"'*) echo '{{"v":1,"event":"history","conversation":"222","reached_start":true,"messages":[{{"id":"mid.0","conversation":"222","sender":{{"id":"100","name":"Me"}},"from_me":true,"ts_ms":14,"content":{{"type":"text","text":"của tôi"}}}},{{"id":"mid.1","conversation":"222","sender":{{"id":"200","name":"Lan"}},"ts_ms":15,"content":{{"type":"text","text":"chào cả nhóm"}}}}]}}' ;;
@@ -2063,6 +2133,30 @@ done
         wait(&mut app, "history", &|a| {
             a.messages.get("222").is_some_and(|m| m.len() == 2)
         });
+
+        // Tab completes a tag from the chat's members.
+        let tab = |app: &mut App, typed: &str| {
+            app.input = typed.into();
+            app.cursor_byte = typed.len();
+            app.complete_mention()
+        };
+        assert!(tab(&mut app, "hỏi @mi"));
+        assert_eq!(app.input, "hỏi @Minh Anh ");
+        assert!(tab(&mut app, "(@an"));
+        assert_eq!(app.input, "(@Minh Anh ");
+        assert!(tab(&mut app, "@"));
+        assert_eq!(app.input, "@");
+        assert_eq!(app.status, "Tab: type more of Lan, Minh Anh");
+        assert!(tab(&mut app, "@zz"));
+        assert!(
+            app.status.starts_with("Nobody in this chat"),
+            "{}",
+            app.status
+        );
+        assert!(!tab(&mut app, "a@b"));
+        assert!(!tab(&mut app, "no tag"));
+        app.input.clear();
+        app.cursor_byte = 0;
 
         app.execute_input("/mute 2w".into(), false);
         assert!(app.status.starts_with("/mute [15m"), "{}", app.status);

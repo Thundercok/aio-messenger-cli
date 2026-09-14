@@ -240,6 +240,8 @@ pub enum Command {
         local: LocalId,
         content: MessageContent,
         reply_to: Option<MessageId>,
+        /// People the text tags; each one's `@` and display name is in the text, in order.
+        mentions: Vec<Participant>,
     },
     /// Conversations older than the ones listed.
     LoadMoreConversations {
@@ -295,6 +297,91 @@ const METRIC_WINDOW: usize = 256;
 
 /// How long one typing signal is shown without a new one.
 pub const TYPING_FOR: Duration = Duration::from_secs(6);
+
+/// Finds `@` tags in a text about to be sent to a group. A tag starts at the text's start
+/// or after a space or `(`, so `a@b.com` is not one. `@` and a member's whole display name
+/// (any case; the longest wins) is that member; `@` and one word that is a word of exactly
+/// one member's name (any case: `@lan` for "Nguyễn Lan") is that member too. Each tag is
+/// rewritten as `@` and the name exactly as Messenger shows it, so the connector can find
+/// it; members without a name, and words that fit several, stay plain text.
+pub fn tag_people(text: &str, people: &[Participant]) -> (String, Vec<Participant>) {
+    let named: Vec<&Participant> = people
+        .iter()
+        .filter(|p| !p.display_name.trim().is_empty() && p.display_name != p.id)
+        .collect();
+    let mut out = String::with_capacity(text.len());
+    let mut tagged = Vec::new();
+    let mut i = 0;
+    let mut prev: Option<char> = None;
+    while i < text.len() {
+        let c = text[i..].chars().next().unwrap_or(' ');
+        let starts = c == '@' && prev.is_none_or(|p| p.is_whitespace() || p == '(');
+        if starts {
+            let rest = &text[i + 1..];
+            if let Some((who, used)) = whole_name(rest, &named).or_else(|| one_word(rest, &named)) {
+                out.push('@');
+                out.push_str(&who.display_name);
+                tagged.push(who.clone());
+                prev = rest[..used].chars().last();
+                i += 1 + used;
+                continue;
+            }
+        }
+        out.push(c);
+        prev = Some(c);
+        i += c.len_utf8();
+    }
+    (out, tagged)
+}
+
+/// The member whose whole name `rest` starts with (any case, ending at a non-letter), and
+/// how many bytes of `rest` it takes.
+fn whole_name<'a>(rest: &str, named: &[&'a Participant]) -> Option<(&'a Participant, usize)> {
+    named
+        .iter()
+        .filter_map(|p| {
+            let want: Vec<char> = p.display_name.chars().collect();
+            let mut used = 0;
+            for w in &want {
+                let got = rest[used..].chars().next()?;
+                if !same_letter(got, *w) {
+                    return None;
+                }
+                used += got.len_utf8();
+            }
+            let next = rest[used..].chars().next();
+            next.is_none_or(|n| !n.is_alphanumeric())
+                .then_some((*p, used, want.len()))
+        })
+        .max_by_key(|(_, _, len)| *len)
+        .map(|(p, used, _)| (p, used))
+}
+
+/// The one member with a name word equal to the word `rest` starts with (any case).
+fn one_word<'a>(rest: &str, named: &[&'a Participant]) -> Option<(&'a Participant, usize)> {
+    let used: usize = rest
+        .chars()
+        .take_while(|c| c.is_alphanumeric())
+        .map(char::len_utf8)
+        .sum();
+    if used == 0 {
+        return None;
+    }
+    let word = &rest[..used];
+    let fits = |p: &&&Participant| {
+        p.display_name.split_whitespace().any(|w| {
+            w.chars().count() == word.chars().count()
+                && w.chars().zip(word.chars()).all(|(a, b)| same_letter(a, b))
+        })
+    };
+    let mut hits = named.iter().filter(fits);
+    let first = hits.next()?;
+    hits.all(|p| p.id == first.id).then_some((*first, used))
+}
+
+fn same_letter(a: char, b: char) -> bool {
+    a == b || a.to_lowercase().eq(b.to_lowercase())
+}
 
 /// A member's name from the chat's member list, else from a message they sent.
 fn participant_name(c: &ConvState, id: &str) -> String {
@@ -657,6 +744,27 @@ impl Store {
                 "this conversation cannot send that content",
             ));
         }
+        // Tags only where several others can be told apart; a direct chat has one.
+        let mut mentions = Vec::new();
+        let content = match content {
+            MessageContent::Text(text) => {
+                let others: Vec<Participant> = conv
+                    .meta
+                    .participants
+                    .iter()
+                    .filter(|p| p.id != me.id)
+                    .cloned()
+                    .collect();
+                if others.len() >= 2 {
+                    let (tagged, people) = tag_people(&text, &others);
+                    mentions = people;
+                    MessageContent::Text(tagged)
+                } else {
+                    MessageContent::Text(text)
+                }
+            }
+            other => other,
+        };
         let local = LocalId(self.next_local);
         self.next_local += 1;
         conv.insert(Message {
@@ -678,6 +786,7 @@ impl Store {
                 local,
                 content,
                 reply_to,
+                mentions,
             },
             Change::Messages(id.clone()),
         ))
@@ -1398,6 +1507,81 @@ mod tests {
             s.messages(&ConversationId("a".into()))[0].content,
             MessageContent::Unsupported("unsent".into())
         );
+    }
+
+    #[test]
+    fn tags_find_whole_names_and_unique_name_words_and_leave_the_rest() {
+        let person = |id: &str, name: &str| Participant {
+            id: id.into(),
+            display_name: name.into(),
+        };
+        let people = [
+            person("1", "Nguyễn Lan"),
+            person("2", "Lan Anh"),
+            person("3", "Minh"),
+            person("4", "4"),
+            person("5", "Trần Văn Minh Đức"),
+        ];
+        let ids = |v: &[Participant]| v.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
+
+        let (t, who) = tag_people("@nguyễn lan và @Lan Anh ơi", &people);
+        assert_eq!(t, "@Nguyễn Lan và @Lan Anh ơi");
+        assert_eq!(ids(&who), ["1", "2"]);
+        // One word names a member only when no other member's name has it.
+        let (t, who) = tag_people("@anh @đức @lan @minh", &people);
+        assert_eq!(t, "@Lan Anh @Trần Văn Minh Đức @lan @Minh");
+        assert_eq!(ids(&who), ["2", "5", "3"]);
+        // Mail addresses, unnamed members and strangers stay as typed.
+        let (t, who) = tag_people("mail a@b.com, @4 @Hoa (@Minh)", &people);
+        assert_eq!(t, "mail a@b.com, @4 @Hoa (@Minh)");
+        assert_eq!(ids(&who), ["3"]);
+        let (t, who) = tag_people("@Minhh", &people);
+        assert_eq!((t.as_str(), who.len()), ("@Minhh", 0));
+
+        // Sending tags only in a group; the shown copy carries the tidied text.
+        let mut g = conv("g", 1);
+        g.participants = people[..3].to_vec();
+        let mut d = conv("d", 1);
+        d.participants = vec![person("1", "Nguyễn Lan")];
+        let (mut s, t0) = store_with(vec![g, d]);
+        let (cmd, _) = s
+            .send(
+                &ConversationId("g".into()),
+                MessageContent::Text("@minh xem".into()),
+                me(),
+                5,
+                t0,
+            )
+            .unwrap();
+        let Command::Send {
+            content, mentions, ..
+        } = cmd
+        else {
+            panic!("not a send")
+        };
+        assert_eq!(content, MessageContent::Text("@Minh xem".into()));
+        assert_eq!(ids(&mentions), ["3"]);
+        assert_eq!(
+            s.messages(&ConversationId("g".into()))[0].content,
+            MessageContent::Text("@Minh xem".into())
+        );
+        let (cmd, _) = s
+            .send(
+                &ConversationId("d".into()),
+                MessageContent::Text("@lan hi".into()),
+                me(),
+                6,
+                t0,
+            )
+            .unwrap();
+        let Command::Send {
+            content, mentions, ..
+        } = cmd
+        else {
+            panic!("not a send")
+        };
+        assert_eq!(content, MessageContent::Text("@lan hi".into()));
+        assert!(mentions.is_empty());
     }
 
     #[test]
