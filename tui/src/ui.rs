@@ -154,6 +154,74 @@ fn media_hint(n: usize) -> String {
     }
 }
 
+/// Wraps message lines to `width` columns, continuing each wrapped line at the same indent
+/// as its first row ("  " under a sender), breaking at spaces where it can. Every returned
+/// line fits, so the row count used for scrolling is exact: the terminal's own word wrap
+/// can take more rows than `width / columns` says, which could hide the newest lines.
+fn wrap_hanging(lines: Vec<Line<'static>>, width: usize) -> Vec<Line<'static>> {
+    let width = width.max(1);
+    let mut out = Vec::with_capacity(lines.len());
+    for line in lines {
+        if line.width() <= width {
+            out.push(line);
+            continue;
+        }
+        let cells: Vec<(char, Style)> = line
+            .spans
+            .iter()
+            .flat_map(|sp| sp.content.chars().map(move |c| (c, sp.style)))
+            .collect();
+        let indent = cells
+            .iter()
+            .take_while(|(c, _)| *c == ' ')
+            .count()
+            .min(width / 2);
+        let mut rows: Vec<Vec<(char, Style)>> = vec![Vec::new()];
+        let mut used = 0;
+        for &(c, st) in &cells {
+            let w = c.width().unwrap_or(0);
+            let row_start = if rows.len() == 1 { 0 } else { indent };
+            if used + w > width && used > row_start {
+                let row = rows.last_mut().expect("one row");
+                // Carry the last word over when the row has a space after its indent.
+                let carried = match row.iter().rposition(|(ch, _)| *ch == ' ') {
+                    Some(i) if i >= row_start.max(indent) && i + 1 < row.len() => {
+                        let tail = row.split_off(i + 1);
+                        row.pop();
+                        tail
+                    }
+                    Some(i) if i + 1 == row.len() => {
+                        row.pop();
+                        Vec::new()
+                    }
+                    _ => Vec::new(),
+                };
+                let mut next: Vec<(char, Style)> =
+                    std::iter::repeat_n((' ', Style::default()), indent).collect();
+                next.extend(carried);
+                used = next.iter().map(|(ch, _)| ch.width().unwrap_or(0)).sum();
+                rows.push(next);
+            }
+            if c == ' ' && rows.len() > 1 && used == indent {
+                continue;
+            }
+            rows.last_mut().expect("one row").push((c, st));
+            used += w;
+        }
+        for row in rows {
+            let mut spans: Vec<Span<'static>> = Vec::new();
+            for (c, st) in row {
+                match spans.last_mut() {
+                    Some(last) if last.style == st => last.content.to_mut().push(c),
+                    _ => spans.push(Span::styled(c.to_string(), st)),
+                }
+            }
+            out.push(Line::from(spans).style(line.style));
+        }
+    }
+    out
+}
+
 fn build_message_lines(
     events: &[MsgEvent],
     thumbs: &HashMap<String, Vec<Line<'static>>>,
@@ -404,10 +472,15 @@ fn run_inline_chat_picker(app: &mut App) -> io::Result<Option<usize>> {
             } else {
                 format!("[{}]", app.platform_filter.label())
             };
-            let prompt_prefix_w = 6 + cols(&filter_pill) + 3;
+            let chats_label = if filter_pill.is_empty() {
+                "Chats"
+            } else {
+                "Chats "
+            };
+            let prompt_prefix_w = cols(chats_label) + cols(&filter_pill) + 3;
             let prompt = Line::from(vec![
                 Span::styled(
-                    "Chats ",
+                    chats_label,
                     Style::default()
                         .fg(Color::Cyan)
                         .add_modifier(Modifier::BOLD),
@@ -640,6 +713,7 @@ pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
                         );
                         lines.extend(typing_line(app));
                         let width = msg_area.width.max(1) as usize;
+                        let lines = wrap_hanging(lines, width);
                         let total_rows: u16 = lines
                             .iter()
                             .map(|l| l.width().max(1).div_ceil(width) as u16)
@@ -1064,6 +1138,7 @@ fn draw_messages(f: &mut Frame, app: &App, area: Rect) {
         ..inner
     };
     let width = text_area.width.max(1) as usize;
+    let lines = wrap_hanging(lines, width);
     let total_rows: u16 = lines
         .iter()
         .map(|l| l.width().max(1).div_ceil(width) as u16)
@@ -1399,6 +1474,42 @@ pub fn run_fullscreen(app: &mut App) -> io::Result<UiExit> {
 mod tests {
     use super::*;
     use crate::work_client::{SecretString, DEFAULT_HOMESERVER, DEFAULT_USER_ID};
+
+    #[test]
+    fn wrapped_messages_keep_their_indent_and_fit_the_width() {
+        let text = |l: &Line| {
+            l.spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>()
+        };
+        let body = "Con ơi tối nay về ăn cơm không? Mẹ nấu canh chua cá lóc";
+        let rows = wrap_hanging(vec![Line::from(format!("  {body}"))], 20);
+        let shown: Vec<String> = rows.iter().map(text).collect();
+        assert!(rows.iter().all(|l| l.width() <= 20), "{shown:?}");
+        assert!(
+            shown
+                .iter()
+                .all(|r| r.starts_with("  ") && !r.starts_with("   ")),
+            "{shown:?}"
+        );
+        let words: Vec<&str> = shown.iter().flat_map(|r| r.split_whitespace()).collect();
+        assert_eq!(words.join(" "), body);
+        assert_eq!(shown[0], "  Con ơi tối nay về");
+
+        // A link with no spaces is cut at the width, still indented.
+        let link = "https://example.com/a/very/long/link";
+        let rows = wrap_hanging(vec![Line::from(format!("  {link}"))], 16);
+        let shown: Vec<String> = rows.iter().map(text).collect();
+        assert!(rows.iter().all(|l| l.width() <= 16), "{shown:?}");
+        assert_eq!(shown.concat().replace(' ', ""), link);
+
+        // Lines that fit, and wide characters, are left alone or cut by columns.
+        let short = vec![Line::from("Lan  07:54")];
+        assert_eq!(wrap_hanging(short.clone(), 20), short);
+        let rows = wrap_hanging(vec![Line::from("  日本語のチャット")], 8);
+        assert!(rows.iter().all(|l| l.width() <= 8));
+    }
 
     #[test]
     fn direct_mode_drops_the_platform_tag_that_matrix_mode_needs() {
