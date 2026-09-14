@@ -528,6 +528,9 @@ pub fn to_msg_event(m: &Message) -> MsgEvent {
                 None => ("m.text", format!("[file: {}, no link]", x.name), None),
             }
         }
+        MessageContent::Unsupported(k) if k == "unsent" => {
+            ("m.notice", "(message removed)".to_string(), None)
+        }
         MessageContent::Unsupported(k) => ("m.notice", format!("[not shown here: {k}]"), None),
     };
     let mut body = body;
@@ -855,6 +858,10 @@ mod tests {
         m.reactions = vec![("1".into(), "❤".into()), ("2".into(), "❤".into()), ("3".into(), "😆".into())];
         let body = to_msg_event(&m).body;
         assert_eq!(body, "↪ reply to …123456\nhi  (edited)  [❤2 😆]");
+
+        let mut gone = plain("m3");
+        gone.content = MessageContent::Unsupported("unsent".into());
+        assert_eq!(to_msg_event(&gone).body, "(message removed)");
     }
 
     #[test]

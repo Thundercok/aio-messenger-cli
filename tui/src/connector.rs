@@ -636,6 +636,16 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_with_no_title_and_no_members_is_named_by_its_id_tail() {
+        let raw = format!(
+            r#"{{"id":"7712345678","last_activity_ms":1,"is_group":true,"e2ee":false,"participants":[],"capabilities":{CAPS}}}"#
+        );
+        let c: WireConversation = serde_json::from_str(&raw).unwrap();
+        let conv = conversation_from_wire(c, &AccountId("100".into()), Platform::Messenger);
+        assert_eq!(conv.title, "Chat …5678");
+    }
+
+    #[test]
     fn events_from_a_newer_connector_are_skipped_not_fatal() {
         let ev = decoded(&[HELLO, r#"{"v":1,"event":"typing","conversation":"c"}"#]);
         assert!(matches!(&ev[1], HostEvent::Ignored { event } if event == "typing"), "{:?}", ev[1]);
