@@ -439,7 +439,69 @@ fn attachment_note(atts: &[&ops::Attachment]) -> Option<String> {
     Some(format!("[+ {}]", parts.join(", ")))
 }
 
-fn content(text: Option<String>, attachments: &[ops::Attachment], unsent: bool) -> WireContent {
+/// What a sticker or a shared link carries besides the generic attachment row.
+#[derive(Default, Clone)]
+struct Extra {
+    /// `insertStickerAttachment`: its picture and its description.
+    sticker: Option<(Option<String>, Option<String>, Option<String>)>,
+    /// `insertXmaAttachment`: title, subtitle and link of a share.
+    card: Option<(Option<String>, Option<String>, Option<String>)>,
+}
+
+fn text_at(op: &[Value], i: usize) -> Option<String> {
+    op.get(i)?
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn web_link(s: Option<String>) -> Option<String> {
+    s.filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+}
+
+/// `insertStickerAttachment`: message 18, preview 4, image 20, image MIME 11, description
+/// 13 (field positions as listed in mautrix-meta's `LSInsertStickerAttachment`, two on for
+/// the op's name). Not yet seen on a real account.
+fn sticker(op: &[Value]) -> Option<(String, Extra)> {
+    if ops::name(op)? != "insertStickerAttachment" {
+        return None;
+    }
+    let mid = text_at(op, 20).filter(|m| m.starts_with("mid."))?;
+    let url = web_link(text_at(op, 22)).or_else(|| web_link(text_at(op, 6)));
+    let sticker = (url, text_at(op, 13), text_at(op, 15));
+    Some((
+        mid,
+        Extra {
+            sticker: Some(sticker),
+            card: None,
+        },
+    ))
+}
+
+/// `insertXmaAttachment`: message 30, link 57, title 58, subtitle 59 (mautrix-meta's
+/// `LSInsertXmaAttachment`, two on). Not yet seen on a real account.
+fn card(op: &[Value]) -> Option<(String, Extra)> {
+    if ops::name(op)? != "insertXmaAttachment" {
+        return None;
+    }
+    let mid = text_at(op, 32).filter(|m| m.starts_with("mid."))?;
+    let card = (text_at(op, 60), text_at(op, 61), web_link(text_at(op, 59)));
+    Some((
+        mid,
+        Extra {
+            sticker: None,
+            card: Some(card),
+        },
+    ))
+}
+
+fn content(
+    text: Option<String>,
+    attachments: &[ops::Attachment],
+    unsent: bool,
+    extra: &Extra,
+) -> WireContent {
     if unsent {
         return WireContent::Unsupported {
             kind: "unsent".into(),
@@ -457,12 +519,39 @@ fn content(text: Option<String>, attachments: &[ops::Attachment], unsent: bool) 
         };
     }
     let Some(a) = attachments.first() else {
+        if let Some((url, mime, about)) = &extra.sticker {
+            return match url {
+                Some(url) => WireContent::Image(WireMedia {
+                    name: about.clone().unwrap_or_else(|| "sticker".into()),
+                    mime: mime.clone().unwrap_or_else(|| "image/png".into()),
+                    size: None,
+                    remote_ref: Some(url.clone()),
+                    path: None,
+                }),
+                None => WireContent::Unsupported {
+                    kind: "sticker".into(),
+                },
+            };
+        }
         return WireContent::Unsupported {
             kind: "no_text".into(),
         };
     };
     if a.kind == "xma" {
-        // Shares, links and stickers: a layout of their own, not a file.
+        // Shares and links: a layout of their own, not a file. Its title and link are
+        // shown as text when Messenger sends them.
+        if let Some((title, subtitle, link)) = &extra.card {
+            let lines: Vec<&str> = [title, subtitle, link]
+                .into_iter()
+                .flatten()
+                .map(String::as_str)
+                .collect();
+            if !lines.is_empty() {
+                return WireContent::Text {
+                    text: format!("🔗 {}", lines.join("\n")),
+                };
+            }
+        }
         return WireContent::Unsupported {
             kind: "share".into(),
         };
@@ -496,9 +585,15 @@ fn content(text: Option<String>, attachments: &[ops::Attachment], unsent: bool) 
 /// Every message in a batch of calls, with its attachments, in op order.
 pub fn messages(calls: &[&[Value]], sync_group: u8, me: &str, dir: &Directory) -> Vec<WireMessage> {
     let mut attachments: HashMap<String, Vec<ops::Attachment>> = HashMap::new();
+    let mut extras: HashMap<String, Extra> = HashMap::new();
     for op in calls {
         if let Some(a) = ops::attachment(op) {
             attachments.entry(a.message_id.clone()).or_default().push(a);
+        }
+        if let Some((mid, x)) = sticker(op).or_else(|| card(op)) {
+            let e = extras.entry(mid).or_default();
+            e.sticker = x.sticker.or(e.sticker.take());
+            e.card = x.card.or(e.card.take());
         }
     }
     let mut out: Vec<WireMessage> = Vec::new();
@@ -518,7 +613,12 @@ pub fn messages(calls: &[&[Value]], sync_group: u8, me: &str, dir: &Directory) -
                 name: dir.names.get(&sender_id).cloned(),
                 id: sender_id,
             },
-            content: content(m.text, atts, unsent),
+            content: content(
+                m.text,
+                atts,
+                unsent,
+                extras.get(&m.message_id).unwrap_or(&Extra::default()),
+            ),
             conversation: m.thread_key,
             ts_ms: m.ts_ms,
             id: m.message_id,
@@ -617,6 +717,29 @@ pub mod fixtures {
         v[8] = json!(mime);
         v[29] = b(thread);
         v[34] = json!(mid);
+        Value::Array(v)
+    }
+
+    /// `insertXmaAttachment` in the 135-wide layout upstream reads, with a share's title,
+    /// subtitle and link at mautrix-meta's positions.
+    pub fn xma(thread: &str, mid: &str, title: Option<&str>, link: Option<&str>) -> Value {
+        let mut v = row("insertXmaAttachment", 135);
+        v[10] = json!("https://cdn.example/preview");
+        v[27] = b(thread);
+        v[32] = json!(mid);
+        v[59] = link.map_or(Value::Null, |l| json!(l));
+        v[60] = title.map_or(Value::Null, |t| json!(t));
+        v[61] = json!("example.com");
+        Value::Array(v)
+    }
+
+    pub fn sticker(mid: &str, url: Option<&str>, about: Option<&str>) -> Value {
+        let mut v = row("insertStickerAttachment", 34);
+        v[6] = json!("https://cdn.example/sticker-preview");
+        v[13] = json!("image/webp");
+        v[15] = about.map_or(Value::Null, |a| json!(a));
+        v[20] = json!(mid);
+        v[22] = url.map_or(Value::Null, |u| json!(u));
         Value::Array(v)
     }
 
@@ -855,6 +978,68 @@ mod tests {
             }
         );
         assert!(matches!(&msgs[1].content, WireContent::Image(m) if m.name == "att1 [+ file]"));
+    }
+
+    #[test]
+    fn stickers_become_pictures_and_shares_show_their_title_and_link() {
+        let dir = Directory::default();
+        let steps = steps(vec![
+            message("222", "mid.s", "200", TS, None),
+            fixtures::sticker(
+                "mid.s",
+                Some("https://cdn.example/sticker"),
+                Some("Thumbs up sticker"),
+            ),
+            message("222", "mid.p", "200", TS + 1, None),
+            fixtures::sticker("mid.p", None, None),
+            message("222", "mid.x", "200", TS + 2, None),
+            xma(
+                "222",
+                "mid.x",
+                Some("Bài viết"),
+                Some("https://example.com/a"),
+            ),
+            message("222", "mid.y", "200", TS + 3, None),
+            xma("222", "mid.y", None, Some("fb://not-a-web-link")),
+            message("222", "mid.z", "200", TS + 4, Some("https://example.com/b")),
+            xma("222", "mid.z", Some("B"), Some("https://example.com/b")),
+        ]);
+        let msgs = messages(&ls::calls(&steps), INBOX, "100", &dir);
+        assert!(
+            matches!(&msgs[0].content, WireContent::Image(m)
+                if m.name == "Thumbs up sticker"
+                    && m.remote_ref.as_deref() == Some("https://cdn.example/sticker")
+                    && m.mime == "image/webp"),
+            "{:?}",
+            msgs[0].content
+        );
+        assert!(
+            matches!(&msgs[1].content, WireContent::Image(m)
+                if m.name == "sticker"
+                    && m.remote_ref.as_deref() == Some("https://cdn.example/sticker-preview")),
+            "falls back to the preview: {:?}",
+            msgs[1].content
+        );
+        assert_eq!(
+            msgs[2].content,
+            WireContent::Text {
+                text: "🔗 Bài viết\nexample.com\nhttps://example.com/a".into()
+            }
+        );
+        assert_eq!(
+            msgs[3].content,
+            WireContent::Text {
+                text: "🔗 example.com".into()
+            },
+            "a link that is not http(s) is left out"
+        );
+        assert_eq!(
+            msgs[4].content,
+            WireContent::Text {
+                text: "https://example.com/b\n[+ link]".into()
+            },
+            "text with a preview stays the text"
+        );
     }
 
     #[test]

@@ -40,7 +40,9 @@ The login flow is manual: sign in on messenger.com, complete any security checks
 - Unnamed groups: displayed using member names, or a member count when names are unavailable.
 - Edits, replies and reactions: shown, and can be sent (`/reply`, `/react`, `/edit`, `/unsend`; sending these has not been tried on a real account yet). Received attachments: open or save by link.
 - End-to-end encrypted 1:1 chats: listed, but read-only; history and sending are not available through the web gateway.
-- Sending attachments, read receipts, typing: not implemented.
+- Stickers arrive as pictures (`/o` opens one); a shared post or link shows its title and link when Messenger sends them. Not yet seen on a real account.
+- Read receipts are sent for the chat on screen (`AIO_READ_RECEIPTS=0` turns them off); muted chats do not ring. Not yet tried on a real account.
+- Sending attachments, typing indicators, seen-by: not implemented.
 
 **Status:** tested offline; real-account behavior and performance have not yet been validated.
 Sign-in, listing and group names were confirmed on a real account; history, sending, edits,

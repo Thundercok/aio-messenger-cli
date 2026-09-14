@@ -761,6 +761,18 @@ pub fn find<'a>(msgs: &'a [Message], query: &str) -> Vec<(usize, &'a Message)> {
         .collect()
 }
 
+/// What a message this app cannot show is, in words, with where to see it.
+pub fn unsupported_label(kind: &str) -> String {
+    match kind {
+        "share" => "[a shared post or link: open Messenger to see it]".into(),
+        "sticker" => "[a sticker]".into(),
+        "no_text" => {
+            "[no text: a call, poll or other item this app cannot show yet; open Messenger]".into()
+        }
+        k => format!("[not shown here: {k}]"),
+    }
+}
+
 pub fn preview(m: &Message) -> String {
     let text = match &m.content {
         MessageContent::Text(t) => t.split_whitespace().collect::<Vec<_>>().join(" "),
@@ -807,7 +819,7 @@ pub fn to_msg_event(m: &Message) -> MsgEvent {
         MessageContent::Unsupported(k) if k == "unsent" => {
             ("m.notice", "(message removed)".to_string(), None)
         }
-        MessageContent::Unsupported(k) => ("m.notice", format!("[not shown here: {k}]"), None),
+        MessageContent::Unsupported(k) => ("m.notice", unsupported_label(k), None),
     };
     let mut body = body;
     if let Some(r) = &m.reply_to {
@@ -1404,5 +1416,13 @@ mod tests {
         );
         assert!(rings(&mut d, &tx, now - 60_000, "m3"), "mute already over");
         assert!(rings(&mut d, &tx, 0, "m4"), "not muted");
+    }
+
+    #[test]
+    fn items_this_app_cannot_show_are_named_in_words() {
+        assert!(unsupported_label("share").contains("shared post or link"));
+        assert_eq!(unsupported_label("sticker"), "[a sticker]");
+        assert!(unsupported_label("no_text").contains("call, poll"));
+        assert_eq!(unsupported_label("story"), "[not shown here: story]");
     }
 }
