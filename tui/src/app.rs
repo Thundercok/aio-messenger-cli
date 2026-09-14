@@ -602,11 +602,16 @@ impl App {
     }
 
     pub fn latest_media(&self, images_only: bool) -> Option<MsgEvent> {
+        self.nth_media(images_only, 1)
+    }
+
+    /// The n-th newest attachment shown in the current chat (1 = newest).
+    pub fn nth_media(&self, images_only: bool, n: usize) -> Option<MsgEvent> {
         let rid = self.current_room.as_ref()?;
         let evs = self.messages.get(rid)?;
         evs.iter()
             .rev()
-            .find(|e| {
+            .filter(|e| {
                 if images_only {
                     e.msgtype == "m.image"
                 } else {
@@ -616,6 +621,7 @@ impl App {
                     )
                 }
             })
+            .nth(n.max(1) - 1)
             .cloned()
     }
 
@@ -742,12 +748,18 @@ impl App {
                 .into(),
             "/o" | "/open" | "/img" | "/s" | "/save" => {
                 let open = matches!(cmd, "/o" | "/open" | "/img");
-                let ev = if open {
-                    self.latest_media(true).or_else(|| self.latest_media(false))
-                } else {
-                    self.latest_media(false)
+                let n = msg.split_whitespace().nth(1).map(str::parse::<usize>);
+                let ev = match n {
+                    Some(Ok(n)) if n >= 1 => self.nth_media(false, n),
+                    Some(_) => {
+                        self.status = format!("{cmd} N picks the N-th newest attachment: 1, 2, 3…");
+                        return true;
+                    }
+                    None if open => self.latest_media(true).or_else(|| self.latest_media(false)),
+                    None => self.latest_media(false),
                 };
                 match ev.and_then(|e| e.url.clone().map(|u| (u, e.body.clone()))) {
+                    None if n.is_some() => "Not that many attachments with a link in this chat".into(),
                     None => "No media with a link in this chat".into(),
                     Some(_) if !self.session.allow_media_download() => {
                         WORK_CLIENT_DISK_ERR.into()
@@ -1278,9 +1290,14 @@ fn connection_text(s: &ConnectionStatus) -> String {
         ConnectionStatus::Disconnected => "Messenger: disconnected".into(),
         ConnectionStatus::Connecting => "Connecting to Messenger…".into(),
         ConnectionStatus::Connected => "Messenger connected".into(),
-        ConnectionStatus::Reconnecting { attempt } => {
-            format!("Messenger connection lost, reconnecting (attempt {attempt})…")
-        }
+        ConnectionStatus::Reconnecting {
+            attempt,
+            detail: None,
+        } => format!("Messenger connection lost, reconnecting (attempt {attempt})…"),
+        ConnectionStatus::Reconnecting {
+            attempt,
+            detail: Some(why),
+        } => format!("Messenger connection lost ({why}), reconnecting (attempt {attempt})…"),
         ConnectionStatus::AuthExpired => "Messenger needs you to sign in: quit, run \
                                           `aio-messenger --direct login --replace`, then \
                                           start again"
@@ -1379,6 +1396,42 @@ mod tests {
         app.login_mode = true;
         app.handle_paste("c_user=1\nxs=2");
         assert_eq!(app.input, "c_user=1 xs=2");
+    }
+
+    #[test]
+    fn attachments_are_picked_by_how_far_back_they_are() {
+        let mut app = test_app();
+        app.current_room = Some("!room:localhost".into());
+        let ev = |msgtype: &str, body: &str| MsgEvent {
+            sender: "x".into(),
+            ts_ms: 1,
+            msgtype: msgtype.into(),
+            body: body.into(),
+            url: Some(format!("https://cdn.example/{body}")),
+        };
+        app.messages.insert(
+            "!room:localhost".into(),
+            vec![ev("m.image", "a"), ev("m.text", "t"), ev("m.file", "b"), ev("m.image", "c")],
+        );
+        let pick = |app: &App, images: bool, n| app.nth_media(images, n).map(|e| e.body);
+        assert_eq!(pick(&app, false, 1).as_deref(), Some("c"));
+        assert_eq!(pick(&app, false, 2).as_deref(), Some("b"));
+        assert_eq!(pick(&app, false, 3).as_deref(), Some("a"));
+        assert_eq!(pick(&app, false, 4), None);
+        assert_eq!(pick(&app, true, 2).as_deref(), Some("a"));
+        assert_eq!(pick(&app, false, 0).as_deref(), Some("c"), "0 reads as the newest");
+        assert_eq!(app.latest_media(false).map(|e| e.body).as_deref(), Some("c"));
+    }
+
+    #[test]
+    fn a_lost_connection_says_why_when_the_connector_does() {
+        let with = connection_text(&ConnectionStatus::Reconnecting {
+            attempt: 2,
+            detail: Some("gateway: end of stream".into()),
+        });
+        assert_eq!(with, "Messenger connection lost (gateway: end of stream), reconnecting (attempt 2)…");
+        let without = connection_text(&ConnectionStatus::Reconnecting { attempt: 1, detail: None });
+        assert_eq!(without, "Messenger connection lost, reconnecting (attempt 1)…");
     }
 
     #[test]
