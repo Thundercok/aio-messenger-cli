@@ -787,7 +787,7 @@ pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
 
                 if let Some(help) = &app.help {
                     f.render_widget(Clear, msg_area);
-                    draw_help(f, help, msg_area);
+                    draw_help(f, help, msg_area, HELP_MORE_DOCKED);
                 }
 
                 let prompt_prefix = "› ";
@@ -1162,7 +1162,12 @@ fn draw_messages(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(block, area);
 
     if let Some(help) = &app.help {
-        draw_help(f, help, inner);
+        let more = if app.show_sidebar {
+            HELP_MORE_FULL
+        } else {
+            HELP_MORE_FULL_WIDE
+        };
+        draw_help(f, help, inner, more);
         return;
     }
 
@@ -1218,8 +1223,13 @@ fn typing_line(app: &App) -> Option<Line<'static>> {
     })
 }
 
-fn draw_help(f: &mut Frame, help: &[String], area: Rect) {
-    let lines: Vec<Line> = fit_help(help, area.width as usize, area.height as usize)
+/// The last help row when not all of it fits: how to make room, in each layout.
+const HELP_MORE_DOCKED: &str = "… more: /tall or ^F full screen";
+const HELP_MORE_FULL: &str = "… more: ^B hides the chat list, or make the window taller";
+const HELP_MORE_FULL_WIDE: &str = "… more: make the window taller (README: Commands)";
+
+fn draw_help(f: &mut Frame, help: &[String], area: Rect, more: &str) {
+    let lines: Vec<Line> = fit_help(help, area.width as usize, area.height as usize, more)
         .into_iter()
         .map(Line::from)
         .collect();
@@ -1228,14 +1238,13 @@ fn draw_help(f: &mut Frame, help: &[String], area: Rect) {
 
 /// The help lines that fit `height` rows of `width` columns once wrapped; when some do not
 /// fit, the last row says how to see them.
-fn fit_help(help: &[String], width: usize, height: usize) -> Vec<String> {
-    const MORE: &str = "… more: /tall or ^F full screen";
+fn fit_help(help: &[String], width: usize, height: usize, more: &str) -> Vec<String> {
     let rows = |l: &str| cols(l).max(1).div_ceil(width.max(1));
     let total: usize = help.iter().map(|l| rows(l)).sum();
     if total <= height {
         return help.to_vec();
     }
-    let room = height.saturating_sub(rows(MORE));
+    let room = height.saturating_sub(rows(more));
     let mut used = 0;
     let mut out: Vec<String> = help
         .iter()
@@ -1246,7 +1255,7 @@ fn fit_help(help: &[String], width: usize, height: usize) -> Vec<String> {
         .cloned()
         .collect();
     if height > 0 {
-        out.push(MORE.into());
+        out.push(more.into());
     }
     out
 }
@@ -1573,6 +1582,44 @@ mod tests {
     }
 
     #[test]
+    fn cut_off_help_in_full_screen_does_not_point_to_full_screen() {
+        let session = std::sync::Arc::new(SessionContext::new(
+            DEFAULT_HOMESERVER.into(),
+            DEFAULT_USER_ID.into(),
+            SecretString::new(String::new()),
+            false,
+            false,
+        ));
+        let mut app = App::new_without_threads(
+            session,
+            false,
+            None,
+            PlatformFilter::All,
+            crate::app::DEFAULT_INLINE_LINES,
+        );
+        app.help = Some(
+            crate::app::DIRECT_HELP
+                .iter()
+                .map(|l| l.to_string())
+                .collect(),
+        );
+        let screen = |app: &App| {
+            let mut term = Terminal::new(ratatui::backend::TestBackend::new(46, 12)).unwrap();
+            term.draw(|f| draw_messages(f, app, f.area())).unwrap();
+            let buf = term.backend().buffer().clone();
+            buf.content.iter().map(|c| c.symbol()).collect::<String>()
+        };
+        app.show_sidebar = true;
+        let s = screen(&app);
+        assert!(s.contains("^B hides the chat list"), "{s}");
+        assert!(!s.contains("^F full screen"), "{s}");
+        app.show_sidebar = false;
+        let s = screen(&app);
+        assert!(s.contains("make the window taller"), "{s}");
+        assert!(!s.contains("^B") && !s.contains("^F full screen"), "{s}");
+    }
+
+    #[test]
     fn ctrl_j_and_alt_enter_both_start_a_new_line() {
         let session = std::sync::Arc::new(SessionContext::new(
             DEFAULT_HOMESERVER.into(),
@@ -1755,17 +1802,21 @@ mod tests {
             .iter()
             .map(|s| s.to_string())
             .collect();
-        assert_eq!(fit_help(&help, 40, 10), help, "everything fits");
-        let short = fit_help(&help, 40, 3);
+        assert_eq!(
+            fit_help(&help, 40, 10, HELP_MORE_DOCKED),
+            help,
+            "everything fits"
+        );
+        let short = fit_help(&help, 40, 3, HELP_MORE_DOCKED);
         assert_eq!(short, ["one", "two", "… more: /tall or ^F full screen"]);
         // At 12 columns the last line takes 2 rows: 5 rows hold it all, 4 do not, and the
         // note itself takes 3 of them.
-        assert_eq!(fit_help(&help, 12, 5), help);
+        assert_eq!(fit_help(&help, 12, 5, HELP_MORE_DOCKED), help);
         assert_eq!(
-            fit_help(&help, 12, 4),
+            fit_help(&help, 12, 4, HELP_MORE_DOCKED),
             ["one", "… more: /tall or ^F full screen"]
         );
-        assert!(fit_help(&help, 40, 0).is_empty());
+        assert!(fit_help(&help, 40, 0, HELP_MORE_DOCKED).is_empty());
     }
 
     #[test]
