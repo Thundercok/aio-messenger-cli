@@ -1858,17 +1858,21 @@ fn new_thumbs(
 }
 
 /// Display names of members whose name, or a word of it, starts with `typed` (any case),
-/// named members only, sorted and without repeats.
+/// named members only, sorted and without repeats. Typed without accents it matches
+/// Vietnamese names with them ("duc" finds "Đức"); typed with accents it matches only
+/// those accents, so "Lân" can still be told from "Lan".
 fn mention_candidates(people: &[crate::aio_core::Participant], typed: &str) -> Vec<String> {
-    let typed: String = typed.to_lowercase();
+    let lower = typed.to_lowercase();
+    let plain = fold_vi(typed) == lower;
+    let key = |s: &str| if plain { fold_vi(s) } else { s.to_lowercase() };
     let mut out: Vec<String> = people
         .iter()
         .filter(|p| !p.display_name.trim().is_empty() && p.display_name != p.id)
         .filter(|p| {
-            p.display_name.to_lowercase().starts_with(&typed)
+            key(&p.display_name).starts_with(&lower)
                 || p.display_name
                     .split_whitespace()
-                    .any(|w| w.to_lowercase().starts_with(&typed))
+                    .any(|w| key(w).starts_with(&lower))
         })
         .map(|p| p.display_name.clone())
         .collect();
@@ -1880,6 +1884,21 @@ fn mention_candidates(people: &[crate::aio_core::Participant], typed: &str) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tags_complete_with_or_without_vietnamese_accents() {
+        let p = |id: &str, name: &str| crate::aio_core::Participant {
+            id: id.into(),
+            display_name: name.into(),
+        };
+        let people = [p("1", "Đức Anh"), p("2", "Lân"), p("3", "Lan"), p("4", "4")];
+        assert_eq!(mention_candidates(&people, "duc"), ["Đức Anh"]);
+        assert_eq!(mention_candidates(&people, "Đức"), ["Đức Anh"]);
+        assert_eq!(mention_candidates(&people, "lan"), ["Lan", "Lân"]);
+        assert_eq!(mention_candidates(&people, "lân"), ["Lân"]);
+        assert_eq!(mention_candidates(&people, "anh"), ["Đức Anh"]);
+        assert!(mention_candidates(&people, "4").is_empty());
+    }
 
     #[test]
     fn mute_durations_are_read_and_bounded() {
