@@ -209,6 +209,17 @@ pub fn fold_vi(s: &str) -> String {
         .collect()
 }
 
+/// `s` in the form to search it with `typed`, lowercased: without Vietnamese marks when
+/// `typed` has none, so "lan" finds "Lân"; with them when it has some, so "lân" finds
+/// "Lân" and not "Lan". Compare against `typed.to_lowercase()`.
+pub fn search_form(typed: &str, s: &str) -> String {
+    if fold_vi(typed) == typed.to_lowercase() {
+        fold_vi(s)
+    } else {
+        s.to_lowercase()
+    }
+}
+
 pub fn sender_label(
     sender: &str,
     session: &SessionContext,
@@ -959,5 +970,23 @@ mod file_tests {
         assert_eq!(as_file_path(&format!("'{p}' ")), Some(d.clone()));
         assert_eq!(as_file_path("/nope/x.png"), None);
         assert_eq!(as_file_path("hello"), None);
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::search_form;
+
+    #[test]
+    fn marks_count_only_when_typed() {
+        let finds =
+            |typed: &str, name: &str| search_form(typed, name).contains(&typed.to_lowercase());
+        assert!(finds("lan", "Lân") && finds("lan", "Lan"));
+        assert!(finds("Lân", "Lân") && !finds("lân", "Lan"));
+        assert!(finds("da nang", "Team Đà Nẵng") && finds("Đà", "Team Đà Nẵng"));
+        assert!(
+            !finds("đa", "Team Đà Nẵng"),
+            "đa and đà differ once marks are typed"
+        );
     }
 }

@@ -12,8 +12,8 @@ use crate::{
     bridges::{spawn_health_check, spawn_health_check_once, spawn_login},
     direct::{self, AppError, AppEvent, Direct, SendResult, Target},
     matrix::{
-        as_file_path, clipboard_image, fold_vi, frecency_score, load_frecency, now_ms,
-        save_frecency, spawn_fetch_media, spawn_fetch_thumb, spawn_load_messages, spawn_load_rooms,
+        as_file_path, clipboard_image, frecency_score, load_frecency, now_ms, save_frecency,
+        search_form, spawn_fetch_media, spawn_fetch_thumb, spawn_load_messages, spawn_load_rooms,
         spawn_send_file, spawn_send_message, spawn_sync_loop, FrecencyEntry, MsgEvent, Room,
         UiEvent,
     },
@@ -273,14 +273,14 @@ impl App {
                 .filter(|&i| self.platform_filter.matches(self.rooms[i].source))
                 .collect();
         }
-        let q = fold_vi(&self.filter);
+        let q = self.filter.to_lowercase();
         let mut prefix = Vec::new();
         let mut substr = Vec::new();
         for (i, r) in self.rooms.iter().enumerate() {
             if !self.platform_filter.matches(r.source) {
                 continue;
             }
-            let name = fold_vi(&r.name);
+            let name = search_form(&self.filter, &r.name);
             if name.starts_with(&q) {
                 prefix.push(i);
             } else if name.contains(&q) {
@@ -819,11 +819,13 @@ impl App {
                     } else {
                         self.status = format!("{} chats", self.rooms.len());
                         if let Some(q) = self.initial_chat.take() {
-                            let needle = fold_vi(&q);
+                            let needle = q.to_lowercase();
                             let vis = self.visible_indices();
                             let matched = vis
                                 .iter()
-                                .position(|&ri| fold_vi(&self.rooms[ri].name).contains(&needle))
+                                .position(|&ri| {
+                                    search_form(&q, &self.rooms[ri].name).contains(&needle)
+                                })
                                 .unwrap_or(0);
                             self.select_index(matched);
                             self.focus = Focus::Input;
@@ -1463,11 +1465,11 @@ impl App {
             let vis = self.visible_indices();
             let mut idx = 0;
             if let Some(q) = self.initial_chat.take() {
-                let needle = fold_vi(&q);
+                let needle = q.to_lowercase();
                 self.focus = Focus::Input;
                 match vis
                     .iter()
-                    .position(|&ri| fold_vi(&self.rooms[ri].name).contains(&needle))
+                    .position(|&ri| search_form(&q, &self.rooms[ri].name).contains(&needle))
                 {
                     Some(i) => idx = i,
                     None => self.status = format!("No chat name contains “{q}”; opened the newest"),
@@ -1950,8 +1952,7 @@ fn reaction_emoji(word: &str) -> Option<String> {
 /// those accents, so "Lân" can still be told from "Lan".
 fn mention_candidates(people: &[crate::aio_core::Participant], typed: &str) -> Vec<String> {
     let lower = typed.to_lowercase();
-    let plain = fold_vi(typed) == lower;
-    let key = |s: &str| if plain { fold_vi(s) } else { s.to_lowercase() };
+    let key = |s: &str| search_form(typed, s);
     let mut out: Vec<String> = people
         .iter()
         .filter(|p| !p.display_name.trim().is_empty() && p.display_name != p.id)
