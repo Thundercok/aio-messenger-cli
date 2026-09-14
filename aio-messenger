@@ -94,7 +94,7 @@ usage: $SELF [--direct | --matrix] [command]
 
 Direct mode (Messenger without Matrix):
   $SELF --direct login [--replace]   sign in (opens Chrome) and save the session
-  $SELF --direct                     start the TUI
+  $SELF --direct [CHAT]              start the TUI, opening CHAT if given (part of a name)
   $SELF --direct doctor              setup and sign-in report for bug reports (no secrets)
   $SELF --direct logout              delete the saved session
   $SELF --direct --help              the TUI's own options and keys

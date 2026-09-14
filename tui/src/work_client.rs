@@ -138,31 +138,38 @@ pub struct CliOptions {
 }
 
 pub fn usage_text() -> &'static str {
-    "Usage: messenger-tui [OPTIONS] [CHAT_QUERY...]\n\
-     \n\
-     Options:\n\
-       -w, --work-client, --memory-only   Zero-disk, memory-only mode for untrusted work PCs\n\
-           --homeserver, --hs <URL>       Matrix homeserver URL (default: http://127.0.0.1:8008)\n\
-       -u, --user <MXID>                  Matrix user ID (auto-detected via whoami in work mode)\n\
-           --login-user <USER>            Username for ephemeral Matrix password login (work mode)\n\
-           --logout-on-exit               Revoke Matrix session via /logout on exit\n\
-           --allow-remote-https           Allow non-loopback https:// homeserver in work mode\n\
-           --direct                       Messenger through the local connector: no Matrix,\n\
-                                          Synapse, bridge or token (AIO_MESSENGER_CONNECTOR\n\
-                                          names the connector binary)\n\
-       -s, --sidebar, --full              Start in fullscreen sidebar mode\n\
-       -z, --zen, --inline                Start in compact inline mode\n\
-       -l, --lines <N>                    Inline dock height in lines (6-24, default 10)\n\
-       -p, --platform <NAME>              Initial platform filter (all|messenger|imessage|zalo)\n\
-       -h, --help                         Show this help\n\
-     \n\
-     Environment:\n\
-       AIO_WORK_CLIENT=1                  Enable work-client mode\n\
-       AIO_HOMESERVER=<URL>               Default homeserver URL\n\
-       AIO_USER=<MXID>                    Default Matrix user ID\n\
-     \n\
-     Note: Passing secrets on the command line (--token) is intentionally rejected\n\
-           to avoid exposing credentials in process listings and shell history.\n"
+    // concat! keeps each line's leading spaces; a `\` line continuation would strip them.
+    concat!(
+        "Usage: messenger-tui [OPTIONS] [CHAT...]\n",
+        "\n",
+        "CHAT opens the first chat whose name contains it (Vietnamese accents and case ignored).\n",
+        "Inside the app, /help lists commands and keys.\n",
+        "\n",
+        "Options:\n",
+        "  --direct                       Messenger through the local connector: no Matrix,\n",
+        "                                 Synapse, bridge or token (AIO_MESSENGER_CONNECTOR\n",
+        "                                 names the connector binary)\n",
+        "  -s, --sidebar, --full          Start in fullscreen sidebar mode\n",
+        "  -z, --zen, --inline            Start in compact inline mode\n",
+        "  -l, --lines <N>                Inline dock height in lines (6-24, default 10)\n",
+        "  -p, --platform <NAME>          Initial platform filter (all|messenger|imessage|zalo)\n",
+        "  -h, --help                     Show this help\n",
+        "\n",
+        "Matrix mode only:\n",
+        "  -w, --work-client, --memory-only\n",
+        "                                 Zero-disk, memory-only mode for untrusted work PCs\n",
+        "  --homeserver, --hs <URL>       Matrix homeserver URL (default: http://127.0.0.1:8008)\n",
+        "  -u, --user <MXID>              Matrix user ID (auto-detected via whoami in work mode)\n",
+        "  --login-user <USER>            Username for ephemeral Matrix password login (work mode)\n",
+        "  --logout-on-exit               Revoke Matrix session via /logout on exit\n",
+        "  --allow-remote-https           Allow non-loopback https:// homeserver in work mode\n",
+        "\n",
+        "Environment (Matrix mode): AIO_WORK_CLIENT=1 (work-client mode),\n",
+        "AIO_HOMESERVER=<URL>, AIO_USER=<MXID>. Direct mode settings: README, section Settings.\n",
+        "\n",
+        "Secrets on the command line (--token) are rejected so they stay out of process\n",
+        "listings and shell history.\n",
+    )
 }
 
 fn is_truthy_env(v: Option<&str>) -> bool {
@@ -885,6 +892,22 @@ pub fn prompt_work_client_auth(opts: &CliOptions) -> io::Result<SessionContext> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_keeps_its_indentation_and_points_to_in_app_help() {
+        let text = usage_text();
+        for opt in ["--direct", "-s, --sidebar", "-h, --help", "--homeserver"] {
+            assert!(
+                text.lines().any(|l| l.starts_with(&format!("  {opt}"))),
+                "{opt} is not indented"
+            );
+        }
+        assert!(text.contains("/help lists commands and keys"));
+        assert!(
+            text.lines().all(|l| l.chars().count() <= 92),
+            "a line is too wide"
+        );
+    }
 
     #[test]
     fn wipe_string_zeroes_bytes_and_clears() {
