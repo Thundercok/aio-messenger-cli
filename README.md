@@ -61,6 +61,8 @@ Type a message and press Enter to send it. Commands start with `/`; `/help` list
 - `/older` (or scroll up at the top) loads earlier messages; `/more` loads older chats.
 - `/retry` sends the last failed message again; `/reconnect` restarts a stopped connector; `/status` shows timings.
 - A pasted block keeps its line breaks; Alt+Enter adds one.
+- A mistyped command (`/unsnd`) is not sent to the chat; start a message with `//` to send text that
+  begins with `/`.
 - Sending is paced: a 6th message within 5 seconds, or a 31st within a minute, fails with "sending too
   fast" instead of reaching Messenger; `/retry` it a moment later.
 
