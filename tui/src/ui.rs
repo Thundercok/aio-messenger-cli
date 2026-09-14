@@ -24,7 +24,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use crate::{
     app::{App, CommandAction, Focus, UiExit},
     matrix::{format_rel_time, sender_color, sender_label, MsgEvent},
-    platform::{BridgeHealth, PlatformFilter},
+    platform::{Platform, PlatformFilter},
     work_client::SessionContext,
 };
 
@@ -42,6 +42,24 @@ fn cols(s: &str) -> usize {
 }
 
 /// `s` cut to at most `max` columns, ending in "…" when cut.
+/// The `[M]` platform tag and its space before a chat name. Direct mode is Messenger only, so
+/// there it would tag every chat with the same thing.
+fn badge(app: &App, source: Platform) -> Vec<Span<'static>> {
+    if app.direct.is_some() {
+        vec![]
+    } else {
+        vec![source.badge_span(), Span::raw(" ")]
+    }
+}
+
+fn badge_cols(app: &App) -> usize {
+    if app.direct.is_some() {
+        0
+    } else {
+        4
+    }
+}
+
 fn truncate_chars(s: &str, max: usize) -> String {
     if cols(s) <= max {
         return s.to_string();
@@ -282,7 +300,7 @@ fn draw_inline_header(f: &mut Frame, app: &App, area: Rect) {
     let health_w = if app.session.work_client {
         6 // "[WORK]"
     } else {
-        BridgeHealth::dot_width()
+        app.health.dot_width()
     };
     let right_w = 1
         + cols(&filter_tag)
@@ -291,11 +309,11 @@ fn draw_inline_header(f: &mut Frame, app: &App, area: Rect) {
         + cols(scroll_badge)
         + cols(&unread_badge);
 
-    let (badge_span, raw_name) = match app.selected_room() {
-        Some(r) => (Some(r.source.badge_span()), r.name.as_str()),
-        None => (None, "aio-messenger"),
+    let (badge_spans, raw_name) = match app.selected_room() {
+        Some(r) => (badge(app, r.source), r.name.as_str()),
+        None => (vec![], "aio-messenger"),
     };
-    let badge_w = if badge_span.is_some() { 4 } else { 0 };
+    let badge_w = badge_spans.iter().map(|s| cols(&s.content)).sum::<usize>();
     let left_overhead = 2 + badge_w + 1;
     let avail_for_name = (area.width as usize)
         .saturating_sub(left_overhead + right_w + 2)
@@ -305,10 +323,7 @@ fn draw_inline_header(f: &mut Frame, app: &App, area: Rect) {
     let rule_w = (area.width as usize).saturating_sub(left_w + right_w);
 
     let mut spans = vec![Span::styled("─ ", Style::default().fg(Color::DarkGray))];
-    if let Some(badge) = badge_span {
-        spans.push(badge);
-        spans.push(Span::raw(" "));
-    }
+    spans.extend(badge_spans);
     spans.push(Span::styled(
         format!("{shown_name} "),
         Style::default()
@@ -384,7 +399,11 @@ fn run_inline_chat_picker(app: &mut App) -> io::Result<Option<usize>> {
                 ])
                 .split(area);
 
-            let filter_pill = format!("[{}]", app.platform_filter.label());
+            let filter_pill = if app.direct.is_some() {
+                String::new()
+            } else {
+                format!("[{}]", app.platform_filter.label())
+            };
             let prompt_prefix_w = 6 + cols(&filter_pill) + 3;
             let prompt = Line::from(vec![
                 Span::styled(
@@ -427,36 +446,33 @@ fn run_inline_chat_picker(app: &mut App) -> io::Result<Option<usize>> {
                     } else {
                         format!(" · {rel}")
                     };
-                    let used = 6 + cols(&count_str) + cols(&rel_str);
+                    let used = 2 + badge_cols(app) + cols(&count_str) + cols(&rel_str);
                     let name_max = row_w.saturating_sub(used).max(6);
-                    let mut spans = vec![
-                        Span::styled(
-                            marker,
-                            if idx == sel {
-                                Style::default()
-                                    .fg(Color::Cyan)
-                                    .add_modifier(Modifier::BOLD)
-                            } else {
-                                Style::default().fg(Color::DarkGray)
-                            },
-                        ),
-                        r.source.badge_span(),
-                        Span::raw(" "),
-                        Span::styled(
-                            truncate_chars(&r.name, name_max),
-                            if idx == sel {
-                                Style::default()
-                                    .fg(Color::Cyan)
-                                    .add_modifier(Modifier::BOLD)
-                            } else if count > 0 {
-                                Style::default()
-                                    .fg(Color::Yellow)
-                                    .add_modifier(Modifier::BOLD)
-                            } else {
-                                Style::default()
-                            },
-                        ),
-                    ];
+                    let mut spans = vec![Span::styled(
+                        marker,
+                        if idx == sel {
+                            Style::default()
+                                .fg(Color::Cyan)
+                                .add_modifier(Modifier::BOLD)
+                        } else {
+                            Style::default().fg(Color::DarkGray)
+                        },
+                    )];
+                    spans.extend(badge(app, r.source));
+                    spans.push(Span::styled(
+                        truncate_chars(&r.name, name_max),
+                        if idx == sel {
+                            Style::default()
+                                .fg(Color::Cyan)
+                                .add_modifier(Modifier::BOLD)
+                        } else if count > 0 {
+                            Style::default()
+                                .fg(Color::Yellow)
+                                .add_modifier(Modifier::BOLD)
+                        } else {
+                            Style::default()
+                        },
+                    ));
                     if !count_str.is_empty() {
                         spans.push(Span::styled(
                             count_str,
@@ -473,17 +489,24 @@ fn run_inline_chat_picker(app: &mut App) -> io::Result<Option<usize>> {
                 .collect();
             if items.is_empty() {
                 f.render_widget(
-                    Paragraph::new("  No matching chats (press ^T to change platform)")
-                        .style(Style::default().fg(Color::DarkGray)),
+                    Paragraph::new(if app.direct.is_some() {
+                        "  No matching chats"
+                    } else {
+                        "  No matching chats (press ^T to change platform)"
+                    })
+                    .style(Style::default().fg(Color::DarkGray)),
                     rows[1],
                 );
             } else {
                 f.render_widget(List::new(items), rows[1]);
             }
 
-            let hint =
-                Paragraph::new("↑↓ select · type filter · ^T platform · Enter switch · Esc cancel")
-                    .style(Style::default().fg(Color::DarkGray));
+            let hint = Paragraph::new(if app.direct.is_some() {
+                "↑↓ select · type filter · Enter switch · Esc cancel"
+            } else {
+                "↑↓ select · type filter · ^T platform · Enter switch · Esc cancel"
+            })
+            .style(Style::default().fg(Color::DarkGray));
             f.render_widget(hint, rows[2]);
 
             let cx = rows[0].x + (prompt_prefix_w + cols(&app.filter)) as u16;
@@ -506,7 +529,7 @@ fn run_inline_chat_picker(app: &mut App) -> io::Result<Option<usize>> {
                 match key.code {
                     KeyCode::Esc => break None,
                     KeyCode::Char('c') | KeyCode::Char('o') if ctrl => break None,
-                    KeyCode::Char('t') if ctrl => {
+                    KeyCode::Char('t') if ctrl && app.direct.is_none() => {
                         app.platform_filter = app.platform_filter.next();
                         sel = 0;
                     }
@@ -676,7 +699,11 @@ pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
             ]);
             f.render_widget(Paragraph::new(input_line), rows[2]);
 
-            let hint = "←→ chat · ^O pick · ^T filter · ^F full · /help · ^D quit";
+            let hint = if app.direct.is_some() {
+                "←→ chat · ^O pick · ^F full · /help · ^D quit"
+            } else {
+                "←→ chat · ^O pick · ^T filter · ^F full · /help · ^D quit"
+            };
             let dock = if app.status.is_empty() {
                 hint.to_string()
             } else {
@@ -926,14 +953,11 @@ fn draw_chats(f: &mut Frame, app: &mut App, area: Rect) {
             } else {
                 format!(" · {rel}")
             };
-            let used = 6 + cols(&count_str) + cols(&rel_str);
+            let used = 2 + badge_cols(app) + cols(&count_str) + cols(&rel_str);
             let name_max = inner_w.saturating_sub(used).max(4);
-            let mut spans = vec![
-                Span::styled(prefix, prefix_style),
-                r.source.badge_span(),
-                Span::raw(" "),
-                Span::styled(truncate_chars(&r.name, name_max), style),
-            ];
+            let mut spans = vec![Span::styled(prefix, prefix_style)];
+            spans.extend(badge(app, r.source));
+            spans.push(Span::styled(truncate_chars(&r.name, name_max), style));
             if !count_str.is_empty() {
                 spans.push(Span::styled(
                     count_str,
@@ -987,11 +1011,12 @@ fn draw_chats(f: &mut Frame, app: &mut App, area: Rect) {
 
 fn draw_messages(f: &mut Frame, app: &App, area: Rect) {
     let title_line = match app.selected_room() {
-        Some(r) => Line::from(vec![
-            Span::raw(" "),
-            r.source.badge_span(),
-            Span::raw(format!(" {} ", r.name)),
-        ]),
+        Some(r) => {
+            let mut spans = vec![Span::raw(" ")];
+            spans.extend(badge(app, r.source));
+            spans.push(Span::raw(format!("{} ", r.name)));
+            Line::from(spans)
+        }
         None => Line::from(" Messages "),
     };
 
@@ -1140,7 +1165,11 @@ fn draw_input(f: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_status(f: &mut Frame, app: &App, area: Rect) {
-    let help = "↑↓/jk chats · / search · ^T filter · ^B sidebar · ^F dock · Enter/Tab focus · r refresh · q quit";
+    let help = if app.direct.is_some() {
+        "↑↓/jk chats · / search · ^B sidebar · ^F dock · Enter/Tab focus · /help · q quit"
+    } else {
+        "↑↓/jk chats · / search · ^T filter · ^B sidebar · ^F dock · Enter/Tab focus · r refresh · q quit"
+    };
     let mut spans = if app.session.work_client {
         vec![Span::styled(
             "[WORK · zero-disk]",
@@ -1365,6 +1394,69 @@ pub fn run_fullscreen(app: &mut App) -> io::Result<UiExit> {
 mod tests {
     use super::*;
     use crate::work_client::{SecretString, DEFAULT_HOMESERVER, DEFAULT_USER_ID};
+
+    #[test]
+    fn direct_mode_drops_the_platform_tag_that_matrix_mode_needs() {
+        use crate::app::DEFAULT_INLINE_LINES;
+        use crate::direct::Direct;
+        use crate::matrix::Room;
+        use ratatui::backend::TestBackend;
+        use std::sync::{mpsc, Arc};
+
+        let screen = |app: &mut App| {
+            app.rooms = vec![Room {
+                id: "222".into(),
+                name: "Team".into(),
+                last_ts: 0,
+                source: Platform::Messenger,
+            }];
+            app.select_index(0);
+            let mut term = Terminal::new(TestBackend::new(80, 12)).unwrap();
+            term.draw(|f| draw_fullscreen(f, app)).unwrap();
+            let buf = term.backend().buffer().clone();
+            buf.content.iter().map(|c| c.symbol()).collect::<String>()
+        };
+        let matrix_session = Arc::new(SessionContext::new(
+            DEFAULT_HOMESERVER.into(),
+            DEFAULT_USER_ID.into(),
+            SecretString::new(String::new()),
+            false,
+            false,
+        ));
+        let mut matrix = App::new_without_threads(
+            matrix_session,
+            false,
+            None,
+            PlatformFilter::All,
+            DEFAULT_INLINE_LINES,
+        );
+        assert!(screen(&mut matrix).contains("[M] Team"));
+
+        let direct_session = Arc::new(SessionContext::new(
+            "direct:".into(),
+            "100".into(),
+            SecretString::new(String::new()),
+            false,
+            false,
+        ));
+        let (_tx, rx) = mpsc::channel();
+        let mut direct = App::new_direct(
+            direct_session,
+            false,
+            None,
+            PlatformFilter::All,
+            DEFAULT_INLINE_LINES,
+            Direct::with(None, rx),
+        );
+        let shown = screen(&mut direct);
+        assert!(shown.contains("Team") && !shown.contains("[M]"), "{shown}");
+        assert!(!shown.contains("i●") && !shown.contains("Z●"), "{shown}");
+        assert!(!shown.contains("^T"), "{shown}");
+        direct.cycle_platform_filter();
+        direct.set_platform_filter(PlatformFilter::Zalo);
+        assert_eq!(direct.platform_filter, PlatformFilter::All);
+        assert_eq!(direct.status, "Direct mode has Messenger chats only");
+    }
 
     #[test]
     fn names_with_emoji_are_cut_by_columns_not_characters() {
