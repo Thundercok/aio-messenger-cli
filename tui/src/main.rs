@@ -54,7 +54,12 @@ fn main() -> io::Result<()> {
     // Restore raw mode / alternate screen if anything panics before auth completes.
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let _ = execute!(io::stdout(), DisableBracketedPaste, DisableFocusChange, LeaveAlternateScreen);
+        let _ = execute!(
+            io::stdout(),
+            DisableBracketedPaste,
+            DisableFocusChange,
+            LeaveAlternateScreen
+        );
         let _ = disable_raw_mode();
         if work_client {
             clear_terminal_and_scrollback();

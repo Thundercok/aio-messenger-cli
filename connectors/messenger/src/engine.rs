@@ -316,16 +316,37 @@ impl Engine {
                 conversation,
                 message,
                 emoji,
-            } => self.act(conversation, message, ActionKind::React(emoji), now, wall_ms, &mut out),
+            } => self.act(
+                conversation,
+                message,
+                ActionKind::React(emoji),
+                now,
+                wall_ms,
+                &mut out,
+            ),
             WireCommand::Edit {
                 conversation,
                 message,
                 text,
-            } => self.act(conversation, message, ActionKind::Edit(text), now, wall_ms, &mut out),
+            } => self.act(
+                conversation,
+                message,
+                ActionKind::Edit(text),
+                now,
+                wall_ms,
+                &mut out,
+            ),
             WireCommand::Unsend {
                 conversation,
                 message,
-            } => self.act(conversation, message, ActionKind::Unsend, now, wall_ms, &mut out),
+            } => self.act(
+                conversation,
+                message,
+                ActionKind::Unsend,
+                now,
+                wall_ms,
+                &mut out,
+            ),
             WireCommand::Send {
                 conversation,
                 local,
@@ -358,7 +379,13 @@ impl Engine {
                         out.tasks.push(Task {
                             label: SEND_LABEL,
                             queue: key.to_string(),
-                            payload: send_task(key, text, t.sync_group, wall_us, reply_to.as_deref()),
+                            payload: send_task(
+                                key,
+                                text,
+                                t.sync_group,
+                                wall_us,
+                                reply_to.as_deref(),
+                            ),
                         });
                         self.sends.push(PendingSend {
                             conversation: conversation.clone(),
@@ -403,8 +430,7 @@ impl Engine {
                     );
                 }
                 for msg in map::messages(&calls, sync_group, &self.me, &self.dir) {
-                    let unsent =
-                        matches!(&msg.content, WireContent::Unsupported { kind } if kind == "unsent");
+                    let unsent = matches!(&msg.content, WireContent::Unsupported { kind } if kind == "unsent");
                     if unsent {
                         self.confirm(&msg.id, |k| *k == ActionKind::Unsend);
                     }
@@ -634,7 +660,13 @@ impl Engine {
         });
     }
 
-    fn finish_history_if_ready(&mut self, now: Instant, wall_ms: i64, force: bool, out: &mut Output) {
+    fn finish_history_if_ready(
+        &mut self,
+        now: Instant,
+        wall_ms: i64,
+        force: bool,
+        out: &mut Output,
+    ) {
         let ready = self
             .inflight
             .as_ref()
@@ -688,8 +720,8 @@ fn ls_fetch_label() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::map::fixtures::*;
     use crate::map::INBOX;
+    use crate::map::fixtures::*;
 
     const TS: i64 = 1_765_000_000_000;
 
@@ -755,7 +787,9 @@ mod tests {
             TS,
         );
         // The other thread's message is live traffic, listed first since 333 was unknown.
-        assert!(matches!(&out.events[0], WireEvent::ConversationUpdated { conversation } if conversation.id == "333"));
+        assert!(
+            matches!(&out.events[0], WireEvent::ConversationUpdated { conversation } if conversation.id == "333")
+        );
         assert!(matches!(&out.events[1], WireEvent::Received { message } if message.id == "mid.x"));
         assert_eq!(out.events.len(), 2);
 
@@ -778,7 +812,9 @@ mod tests {
         // It times out empty, and an empty older page counts as the start only once the
         // task answered.
         let out = e.tick(now + HISTORY_TIMEOUT, TS);
-        assert!(matches!(&out.events[0], WireEvent::History { messages, reached_start: false, .. } if messages.is_empty()));
+        assert!(
+            matches!(&out.events[0], WireEvent::History { messages, reached_start: false, .. } if messages.is_empty())
+        );
     }
 
     #[test]
@@ -795,7 +831,9 @@ mod tests {
                 TS * 1000,
             );
             assert!(out.tasks.is_empty());
-            assert!(matches!(&out.events[0], WireEvent::History { messages, .. } if messages.is_empty()));
+            assert!(
+                matches!(&out.events[0], WireEvent::History { messages, .. } if messages.is_empty())
+            );
             let out = e.on_command(
                 WireCommand::Send {
                     conversation: conv.into(),
@@ -819,7 +857,9 @@ mod tests {
                 conversation: "222".into(),
                 local: 7,
                 reply_to: None,
-                content: WireContent::Text { text: "xin chào".into() },
+                content: WireContent::Text {
+                    text: "xin chào".into(),
+                },
             },
             now,
             TS * 1000,
@@ -832,14 +872,26 @@ mod tests {
 
         // Someone else saying the same thing does not confirm it.
         let out = e.on_event(
-            sync(vec![message("222", "mid.o", "200", TS + 1, Some("xin chào"))]),
+            sync(vec![message(
+                "222",
+                "mid.o",
+                "200",
+                TS + 1,
+                Some("xin chào"),
+            )]),
             now,
             TS,
         );
         assert!(matches!(&out.events[0], WireEvent::Received { .. }));
 
         let out = e.on_event(
-            sync(vec![message("222", "mid.me", "100", TS + 2, Some("xin chào"))]),
+            sync(vec![message(
+                "222",
+                "mid.me",
+                "100",
+                TS + 2,
+                Some("xin chào"),
+            )]),
             now,
             TS,
         );
@@ -865,17 +917,30 @@ mod tests {
             content: WireContent::Text { text: "x".into() },
         };
         e.on_command(send(1), now, TS * 1000);
-        assert!(e.tick(now + SEND_TIMEOUT - Duration::from_millis(1), TS).events.is_empty());
+        assert!(
+            e.tick(now + SEND_TIMEOUT - Duration::from_millis(1), TS)
+                .events
+                .is_empty()
+        );
         let out = e.tick(now + SEND_TIMEOUT, TS);
-        assert!(matches!(&out.events[0], WireEvent::SendFailed { local: 1, .. }));
+        assert!(matches!(
+            &out.events[0],
+            WireEvent::SendFailed { local: 1, .. }
+        ));
 
         e.on_command(send(2), now, TS * 1000);
         let out = e.on_disconnected();
-        assert!(matches!(&out.events[0], WireEvent::SendFailed { local: 2, .. }));
+        assert!(matches!(
+            &out.events[0],
+            WireEvent::SendFailed { local: 2, .. }
+        ));
         // Offline sends fail at once instead of queueing silently.
         let out = e.on_command(send(3), now, TS * 1000);
         assert!(out.tasks.is_empty());
-        assert!(matches!(&out.events[0], WireEvent::SendFailed { local: 3, .. }));
+        assert!(matches!(
+            &out.events[0],
+            WireEvent::SendFailed { local: 3, .. }
+        ));
     }
 
     #[test]
@@ -899,7 +964,9 @@ mod tests {
     fn live_thread_changes_update_the_list() {
         let (mut e, now) = engine();
         let out = e.on_event(sync(vec![thread("222", Some("Team 2"), TS + 9)]), now, TS);
-        assert!(matches!(&out.events[0], WireEvent::ConversationUpdated { conversation } if conversation.title.as_deref() == Some("Team 2")));
+        assert!(
+            matches!(&out.events[0], WireEvent::ConversationUpdated { conversation } if conversation.title.as_deref() == Some("Team 2"))
+        );
     }
 
     fn history(e: &mut Engine, now: Instant, conv: &str, before: Option<i64>) -> Output {
@@ -953,18 +1020,30 @@ mod tests {
             now,
             TS,
         );
-        assert!(matches!(&out.events[..], [WireEvent::Received { message }] if message.id == "mid.new"));
+        assert!(
+            matches!(&out.events[..], [WireEvent::Received { message }] if message.id == "mid.new")
+        );
         let out = e.on_event(Event::TaskDone, now, TS);
-        assert!(matches!(&out.events[0], WireEvent::History { messages, .. } if messages.len() == 1));
+        assert!(
+            matches!(&out.events[0], WireEvent::History { messages, .. } if messages.len() == 1)
+        );
 
         // Older page: a message newer than the page is live, not filtered away.
         history(&mut e, now, "222", Some(TS - 100));
         let out = e.on_event(
-            sync(vec![message("222", "mid.mid", "200", TS - 50, Some("between"))]),
+            sync(vec![message(
+                "222",
+                "mid.mid",
+                "200",
+                TS - 50,
+                Some("between"),
+            )]),
             now,
             TS - 1000,
         );
-        assert!(matches!(&out.events[..], [WireEvent::Received { message }] if message.id == "mid.mid"));
+        assert!(
+            matches!(&out.events[..], [WireEvent::Received { message }] if message.id == "mid.mid")
+        );
     }
 
     #[test]
@@ -983,17 +1062,30 @@ mod tests {
             TS * 1000,
         );
         let out = e.on_event(
-            sync(vec![message("222", "mid.w", "100", TS + 1, Some("hai\ndòng"))]),
+            sync(vec![message(
+                "222",
+                "mid.w",
+                "100",
+                TS + 1,
+                Some("hai\ndòng"),
+            )]),
             now,
             TS,
         );
-        assert!(matches!(&out.events[..], [WireEvent::SendConfirmed { local: 3, .. }]));
+        assert!(matches!(
+            &out.events[..],
+            [WireEvent::SendConfirmed { local: 3, .. }]
+        ));
     }
 
     #[test]
     fn edits_and_reactions_reach_the_host() {
         let (mut e, now) = engine();
-        e.on_event(sync(vec![message("222", "mid.1", "200", TS, Some("helo"))]), now, TS);
+        e.on_event(
+            sync(vec![message("222", "mid.1", "200", TS, Some("helo"))]),
+            now,
+            TS,
+        );
         let mut edit = vec![serde_json::Value::Null; 5];
         edit[0] = serde_json::json!(5);
         edit[1] = serde_json::json!("editMessage");
@@ -1009,7 +1101,10 @@ mod tests {
         react[7] = b("80");
         react[8] = b(&(TS + 3).to_string());
         let out = e.on_event(
-            sync(vec![serde_json::Value::Array(edit), serde_json::Value::Array(react)]),
+            sync(vec![
+                serde_json::Value::Array(edit),
+                serde_json::Value::Array(react),
+            ]),
             now,
             TS,
         );
@@ -1017,17 +1112,28 @@ mod tests {
             panic!("{:?}", out.events)
         };
         assert!(message.edited);
-        assert_eq!(message.content, WireContent::Text { text: "hello".into() });
+        assert_eq!(
+            message.content,
+            WireContent::Text {
+                text: "hello".into()
+            }
+        );
         assert_eq!(message.sender.id, "200");
-        assert!(matches!(&out.events[1], WireEvent::Reaction { message, actor, emoji, .. }
-            if message == "mid.1" && actor == "100" && emoji == "👍"));
+        assert!(
+            matches!(&out.events[1], WireEvent::Reaction { message, actor, emoji, .. }
+            if message == "mid.1" && actor == "100" && emoji == "👍")
+        );
         // An edit of a message never seen is not invented.
         let mut unknown = vec![serde_json::Value::Null; 5];
         unknown[0] = serde_json::json!(5);
         unknown[1] = serde_json::json!("editMessage");
         unknown[2] = serde_json::json!("mid.zzz");
         unknown[4] = serde_json::json!("x");
-        assert!(e.on_event(sync(vec![serde_json::Value::Array(unknown)]), now, TS).events.is_empty());
+        assert!(
+            e.on_event(sync(vec![serde_json::Value::Array(unknown)]), now, TS)
+                .events
+                .is_empty()
+        );
     }
 
     fn act(e: &mut Engine, now: Instant, cmd: WireCommand) -> Output {
@@ -1089,9 +1195,17 @@ mod tests {
         assert_eq!(t.payload["send_attribution"], 65537);
         assert!(out.events.is_empty());
         // Someone else's reaction does not settle ours; our own does.
-        e.on_event(sync(vec![reaction_op("222", "mid.1", "200", "👍")]), now, TS);
+        e.on_event(
+            sync(vec![reaction_op("222", "mid.1", "200", "👍")]),
+            now,
+            TS,
+        );
         assert!(e.next_deadline().is_some());
-        let out = e.on_event(sync(vec![reaction_op("222", "mid.1", "100", "👍")]), now, TS);
+        let out = e.on_event(
+            sync(vec![reaction_op("222", "mid.1", "100", "👍")]),
+            now,
+            TS,
+        );
         assert!(matches!(&out.events[..], [WireEvent::Reaction { .. }]));
         assert!(e.next_deadline().is_none());
         assert!(e.tick(now + ACTION_TIMEOUT, TS).events.is_empty());
@@ -1102,8 +1216,10 @@ mod tests {
         let (mut e, now) = engine();
         let del = serde_json::json!([5, "deleteReaction", b("222"), "mid.1", b("200")]);
         let out = e.on_event(sync(vec![del]), now, TS);
-        assert!(matches!(&out.events[..], [WireEvent::Reaction { conversation, message, actor, emoji }]
-            if conversation == "222" && message == "mid.1" && actor == "200" && emoji.is_empty()));
+        assert!(
+            matches!(&out.events[..], [WireEvent::Reaction { conversation, message, actor, emoji }]
+            if conversation == "222" && message == "mid.1" && actor == "200" && emoji.is_empty())
+        );
     }
 
     #[test]
@@ -1124,17 +1240,24 @@ mod tests {
         };
         let out = act(&mut e, now, edit("mid.theirs", "x"));
         assert!(out.tasks.is_empty());
-        assert!(matches!(&out.events[..], [WireEvent::ActionFailed { action, error, .. }]
-            if action == "edit" && error.contains("own")));
+        assert!(
+            matches!(&out.events[..], [WireEvent::ActionFailed { action, error, .. }]
+            if action == "edit" && error.contains("own"))
+        );
         let out = act(&mut e, now, edit("mid.mine", "  "));
-        assert!(matches!(&out.events[..], [WireEvent::ActionFailed { error, .. }] if error == "empty text"));
+        assert!(
+            matches!(&out.events[..], [WireEvent::ActionFailed { error, .. }] if error == "empty text")
+        );
         let out = act(&mut e, now, edit("not-a-mid", "x"));
         assert!(matches!(&out.events[..], [WireEvent::ActionFailed { .. }]));
 
         let out = act(&mut e, now, edit("mid.mine", "bb"));
         assert_eq!(out.tasks[0].label, "742");
         assert_eq!(out.tasks[0].queue, "edit_message");
-        assert_eq!(out.tasks[0].payload, serde_json::json!({"message_id": "mid.mine", "text": "bb"}));
+        assert_eq!(
+            out.tasks[0].payload,
+            serde_json::json!({"message_id": "mid.mine", "text": "bb"})
+        );
         let mut echo = vec![Value::Null; 5];
         echo[0] = serde_json::json!(5);
         echo[1] = serde_json::json!("editMessage");
@@ -1153,10 +1276,16 @@ mod tests {
         );
         assert_eq!(out.tasks[0].label, "33");
         assert_eq!(out.tasks[0].queue, "unsend_message");
-        assert!(e.tick(now + ACTION_TIMEOUT - Duration::from_millis(1), TS).events.is_empty());
+        assert!(
+            e.tick(now + ACTION_TIMEOUT - Duration::from_millis(1), TS)
+                .events
+                .is_empty()
+        );
         let out = e.tick(now + ACTION_TIMEOUT, TS);
-        assert!(matches!(&out.events[..], [WireEvent::ActionFailed { action, message, .. }]
-            if action == "unsend" && message == "mid.mine"));
+        assert!(
+            matches!(&out.events[..], [WireEvent::ActionFailed { action, message, .. }]
+            if action == "unsend" && message == "mid.mine")
+        );
     }
 
     #[test]
@@ -1174,8 +1303,12 @@ mod tests {
         gone.resize(21, Value::Null);
         gone[19] = Value::Bool(true);
         let out = e.on_event(sync(vec![Value::Array(gone)]), now, TS);
-        assert!(out.events.iter().any(|ev| matches!(ev, WireEvent::Received { message }
-            if matches!(&message.content, WireContent::Unsupported { kind } if kind == "unsent"))));
+        assert!(
+            out.events
+                .iter()
+                .any(|ev| matches!(ev, WireEvent::Received { message }
+            if matches!(&message.content, WireContent::Unsupported { kind } if kind == "unsent")))
+        );
         assert!(e.next_deadline().is_none());
 
         act(
@@ -1188,7 +1321,9 @@ mod tests {
             },
         );
         let out = e.on_disconnected();
-        assert!(matches!(&out.events[..], [WireEvent::ActionFailed { action, .. }] if action == "react"));
+        assert!(
+            matches!(&out.events[..], [WireEvent::ActionFailed { action, .. }] if action == "react")
+        );
         let out = act(
             &mut e,
             now,
@@ -1198,7 +1333,9 @@ mod tests {
                 emoji: "❤".into(),
             },
         );
-        assert!(matches!(&out.events[..], [WireEvent::ActionFailed { error, .. }] if error.contains("encrypted")));
+        assert!(
+            matches!(&out.events[..], [WireEvent::ActionFailed { error, .. }] if error.contains("encrypted"))
+        );
         let out = act(
             &mut e,
             now,
@@ -1208,13 +1345,25 @@ mod tests {
                 emoji: "❤".into(),
             },
         );
-        assert!(matches!(&out.events[..], [WireEvent::ActionFailed { error, .. }] if error.contains("not connected")));
+        assert!(
+            matches!(&out.events[..], [WireEvent::ActionFailed { error, .. }] if error.contains("not connected"))
+        );
     }
 
     #[test]
     fn a_removal_during_that_chats_history_fetch_is_not_lost() {
         let (mut e, now) = engine();
-        e.on_event(sync(vec![message("222", "mid.old", "200", TS - 10_000, Some("x"))]), now, TS);
+        e.on_event(
+            sync(vec![message(
+                "222",
+                "mid.old",
+                "200",
+                TS - 10_000,
+                Some("x"),
+            )]),
+            now,
+            TS,
+        );
         // A page of older messages is being fetched; the removal names an old message.
         history(&mut e, now, "222", Some(TS - 5_000));
         let mut gone = match message("222", "mid.old", "200", TS - 10_000, None) {
@@ -1230,7 +1379,13 @@ mod tests {
             "{:?}", out.events);
         // A message not seen before still belongs to the page.
         let out = e.on_event(
-            sync(vec![message("222", "mid.old2", "200", TS - 9_000, Some("y"))]),
+            sync(vec![message(
+                "222",
+                "mid.old2",
+                "200",
+                TS - 9_000,
+                Some("y"),
+            )]),
             now,
             TS,
         );
@@ -1242,7 +1397,9 @@ mod tests {
         let (mut e, now) = engine();
         history(&mut e, now, "222", None);
         let out = e.close();
-        assert!(matches!(&out.events[..], [WireEvent::History { messages, .. }] if messages.is_empty()));
+        assert!(
+            matches!(&out.events[..], [WireEvent::History { messages, .. }] if messages.is_empty())
+        );
         let out = history(&mut e, now, "222", None);
         assert!(out.tasks.is_empty());
         assert!(matches!(&out.events[..], [WireEvent::History { .. }]));
@@ -1256,7 +1413,9 @@ mod tests {
             now,
             TS * 1000,
         );
-        assert!(matches!(&out.events[..], [WireEvent::SendFailed { error, .. }] if error.contains("signed out")));
+        assert!(
+            matches!(&out.events[..], [WireEvent::SendFailed { error, .. }] if error.contains("signed out"))
+        );
     }
 
     #[test]
@@ -1266,7 +1425,11 @@ mod tests {
         let out = e.on_command(WireCommand::LoadMoreConversations, now, TS * 1000);
         assert!(out.tasks.is_empty(), "waits for the history fetch");
         let out = e.tick(now + HISTORY_TIMEOUT, TS);
-        let t = out.tasks.iter().find(|t| t.label == "145").expect("thread fetch");
+        let t = out
+            .tasks
+            .iter()
+            .find(|t| t.label == "145")
+            .expect("thread fetch");
         assert_eq!(t.queue, "trq");
         assert_eq!(t.payload["reference_thread_key"], 111);
         assert_eq!(t.payload["reference_activity_timestamp"], TS);

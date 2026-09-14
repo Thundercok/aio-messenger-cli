@@ -119,7 +119,11 @@ async fn check(path: &std::path::Path) -> i32 {
                 "account {}: {:?}{}",
                 s.account,
                 state,
-                if config.is_some() { " (client config found)" } else { "" }
+                if config.is_some() {
+                    " (client config found)"
+                } else {
+                    ""
+                }
             );
             i32::from(state != web::PageState::Active)
         }

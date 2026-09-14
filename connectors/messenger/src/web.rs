@@ -103,7 +103,10 @@ impl Web {
             .header("Sec-Fetch-Dest", "empty")
             .header("Sec-Fetch-Mode", "cors")
             .header("Sec-Fetch-Site", "same-origin")
-            .header("X-Fb-Friendly-Name", "LSPlatformGraphQLLightspeedRequestQuery")
+            .header(
+                "X-Fb-Friendly-Name",
+                "LSPlatformGraphQLLightspeedRequestQuery",
+            )
             .header("X-Fb-Lsd", config.lsd.clone().unwrap_or_default())
             .header("Cookie", Self::cookie(jar))
             .form(&form)
@@ -148,7 +151,10 @@ mod tests {
     #[test]
     fn classifies_pages() {
         let big = format!("Inbox{}", " ".repeat(100_000));
-        assert_eq!(classify("https://www.messenger.com/", &big), PageState::Active);
+        assert_eq!(
+            classify("https://www.messenger.com/", &big),
+            PageState::Active
+        );
         assert_eq!(
             classify("https://www.messenger.com/login/?next=x", "x"),
             PageState::LoginRequired
@@ -158,13 +164,22 @@ mod tests {
             PageState::Checkpoint
         );
         assert_eq!(
-            classify("https://www.messenger.com/", "<form><input name=\"pass\"></form>"),
+            classify(
+                "https://www.messenger.com/",
+                "<form><input name=\"pass\"></form>"
+            ),
             PageState::LoginRequired
         );
         assert_eq!(
-            classify("https://www.messenger.com/", "Your Request Couldn't be Processed"),
+            classify(
+                "https://www.messenger.com/",
+                "Your Request Couldn't be Processed"
+            ),
             PageState::Blocked
         );
-        assert_eq!(classify("https://www.messenger.com/", "hello"), PageState::Unknown);
+        assert_eq!(
+            classify("https://www.messenger.com/", "hello"),
+            PageState::Unknown
+        );
     }
 }

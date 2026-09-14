@@ -16,12 +16,18 @@ use messenger_client::cookies::Jar;
 pub enum SessionError {
     Missing(PathBuf),
     /// Group or other users can read it: refuse rather than use a leaked session.
-    Exposed { path: PathBuf, mode: u32 },
+    Exposed {
+        path: PathBuf,
+        mode: u32,
+    },
     Unreadable(String),
     /// The cookies hold no account id (`c_user`), so this is not a signed-in session.
     NotSignedIn,
     /// A different (or any, without `--replace`) account is already saved there.
-    WouldReplace { path: PathBuf, same_account: bool },
+    WouldReplace {
+        path: PathBuf,
+        same_account: bool,
+    },
     Write(String),
 }
 
@@ -89,7 +95,8 @@ pub fn load(path: &Path) -> Result<Session, SessionError> {
             mode,
         });
     }
-    let raw = fs::read_to_string(path).map_err(|e| SessionError::Unreadable(e.kind().to_string()))?;
+    let raw =
+        fs::read_to_string(path).map_err(|e| SessionError::Unreadable(e.kind().to_string()))?;
     // serde's message names a position, not the content.
     let jar = Jar::from_json(&raw)
         .map_err(|e| SessionError::Unreadable(format!("not a cookie list (line {})", e.line())))?;
@@ -200,7 +207,10 @@ mod tests {
         let dir = tempdir("login");
         let path = dir.join("s/session.json");
         assert_eq!(save_login(&path, &jar("100", "a"), false).unwrap(), "100");
-        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
 
         match save_login(&path, &jar("100", "b"), false) {
             Err(SessionError::WouldReplace { same_account, .. }) => assert!(same_account),
@@ -226,10 +236,17 @@ mod tests {
 
         fs::write(&path, jar("100", "a").to_json()).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(matches!(load(&path), Err(SessionError::Exposed { mode: 0o644, .. })));
+        assert!(matches!(
+            load(&path),
+            Err(SessionError::Exposed { mode: 0o644, .. })
+        ));
 
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-        fs::write(&path, r#"[{"name":"xs","value":"a","domain":".messenger.com"}]"#).unwrap();
+        fs::write(
+            &path,
+            r#"[{"name":"xs","value":"a","domain":".messenger.com"}]"#,
+        )
+        .unwrap();
         assert!(matches!(load(&path), Err(SessionError::NotSignedIn)));
 
         fs::write(&path, "not json secret-value").unwrap();

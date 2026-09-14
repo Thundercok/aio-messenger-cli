@@ -40,7 +40,10 @@ pub enum ConnectionStatus {
     Connecting,
     Connected,
     /// `detail`: why the connection was lost, in words safe to show.
-    Reconnecting { attempt: u32, detail: Option<String> },
+    Reconnecting {
+        attempt: u32,
+        detail: Option<String>,
+    },
     /// The session needs a human to sign in again; retrying will not help.
     AuthExpired,
     Failed(String),
@@ -403,7 +406,8 @@ impl ConvState {
     }
 
     fn evict_history(&mut self) {
-        self.messages.retain(|m| matches!(m.delivery, Delivery::Pending(_)));
+        self.messages
+            .retain(|m| matches!(m.delivery, Delivery::Pending(_)));
         self.ids = self.messages.iter().map(|m| m.id.clone()).collect();
         self.history_loaded = false;
         self.reached_start = false;
@@ -558,7 +562,9 @@ impl Store {
             _ => caps.send_attachment,
         };
         if !allowed {
-            return Err(CoreError::NotSupported("this conversation cannot send that content"));
+            return Err(CoreError::NotSupported(
+                "this conversation cannot send that content",
+            ));
         }
         let local = LocalId(self.next_local);
         self.next_local += 1;
@@ -673,8 +679,10 @@ impl Store {
                 conversations,
             } => {
                 if let Some(start) = self.conversations_inflight.remove(&account) {
-                    self.metrics
-                        .record(metric::CONVERSATIONS_LOAD, now.saturating_duration_since(start));
+                    self.metrics.record(
+                        metric::CONVERSATIONS_LOAD,
+                        now.saturating_duration_since(start),
+                    );
                 }
                 for meta in conversations {
                     self.upsert_meta(meta);
@@ -838,7 +846,9 @@ impl Store {
             .filter(|c| c.history_loaded && Some(&c.meta.id) != self.active.as_ref())
             .map(|c| (c.last_access, c.meta.id.clone()))
             .collect();
-        let keep = self.history_cache.saturating_sub(usize::from(self.active.is_some()));
+        let keep = self
+            .history_cache
+            .saturating_sub(usize::from(self.active.is_some()));
         if loaded.len() <= keep {
             return;
         }
@@ -950,9 +960,17 @@ mod tests {
         let a = ConversationId("a".into());
         assert!(matches!(
             s.open(&a, t0).unwrap(),
-            Some(Command::LoadHistory { before_ms: None, limit: 50, .. })
+            Some(Command::LoadHistory {
+                before_ms: None,
+                limit: 50,
+                ..
+            })
         ));
-        assert_eq!(s.open(&a, t0).unwrap(), None, "no second request while one is out");
+        assert_eq!(
+            s.open(&a, t0).unwrap(),
+            None,
+            "no second request while one is out"
+        );
         s.apply(
             ConnectorEvent::History {
                 conversation: a.clone(),
@@ -1081,7 +1099,10 @@ mod tests {
             },
             t0,
         );
-        assert_eq!(s.messages(&a)[0].delivery, Delivery::Failed("dropped".into()));
+        assert_eq!(
+            s.messages(&a)[0].delivery,
+            Delivery::Failed("dropped".into())
+        );
     }
 
     #[test]
@@ -1106,7 +1127,10 @@ mod tests {
             s.apply(
                 ConnectorEvent::Status {
                     account: acc(),
-                    status: ConnectionStatus::Reconnecting { attempt, detail: None },
+                    status: ConnectionStatus::Reconnecting {
+                        attempt,
+                        detail: None,
+                    },
                 },
                 t0,
             );
@@ -1120,7 +1144,10 @@ mod tests {
         );
         assert_eq!(s.metrics.counter(metric::RECONNECTS), 1);
         assert_eq!(ids(&s, "a"), ["m1"]);
-        assert_eq!(s.account(&acc()).unwrap().status, ConnectionStatus::Connected);
+        assert_eq!(
+            s.account(&acc()).unwrap().status,
+            ConnectionStatus::Connected
+        );
     }
 
     #[test]
@@ -1135,7 +1162,12 @@ mod tests {
             t0,
         );
         assert_eq!(ids(&s, "a"), ["m1"]);
-        assert_eq!(s.conversation(&ConversationId("a".into())).unwrap().last_activity_ms, 50);
+        assert_eq!(
+            s.conversation(&ConversationId("a".into()))
+                .unwrap()
+                .last_activity_ms,
+            50
+        );
     }
 
     #[test]
@@ -1212,11 +1244,17 @@ mod tests {
         let mut e = msg("a", "m1", 1, false);
         e.content = MessageContent::Text("fixed".into());
         e.edited = true;
-        assert_eq!(s.apply(ConnectorEvent::Received(e.clone()), t), vec![Change::Messages(ConversationId("a".into()))]);
+        assert_eq!(
+            s.apply(ConnectorEvent::Received(e.clone()), t),
+            vec![Change::Messages(ConversationId("a".into()))]
+        );
         let m = &s.messages(&ConversationId("a".into()))[0];
         assert!(m.edited && m.content == MessageContent::Text("fixed".into()));
         assert_eq!(s.messages(&ConversationId("a".into())).len(), 1);
-        assert!(s.apply(ConnectorEvent::Received(e), t).is_empty(), "same edit twice");
+        assert!(
+            s.apply(ConnectorEvent::Received(e), t).is_empty(),
+            "same edit twice"
+        );
         // An unsend arrives as the same id with the content gone.
         let mut gone = msg("a", "m1", 1, false);
         gone.content = MessageContent::Unsupported("unsent".into());
@@ -1242,7 +1280,13 @@ mod tests {
         assert!(!s.apply(react("1", "😆"), t).is_empty());
         assert!(s.apply(react("1", "😆"), t).is_empty());
         let r = &s.messages(&ConversationId("a".into()))[0].reactions;
-        assert_eq!(r, &vec![("1".to_string(), "😆".to_string()), ("2".to_string(), "❤".to_string())]);
+        assert_eq!(
+            r,
+            &vec![
+                ("1".to_string(), "😆".to_string()),
+                ("2".to_string(), "❤".to_string())
+            ]
+        );
         // A reaction to a message not loaded is dropped, not an error.
         assert!(s
             .apply(
@@ -1290,7 +1334,10 @@ mod tests {
             },
             t,
         );
-        assert_eq!(s.messages(&a)[1].content, MessageContent::Unsupported("unsent".into()));
+        assert_eq!(
+            s.messages(&a)[1].content,
+            MessageContent::Unsupported("unsent".into())
+        );
     }
 
     #[test]
@@ -1298,7 +1345,8 @@ mod tests {
         let (mut s, t) = store_with(vec![conv("a", 1), conv("b", 2)]);
         loaded(&mut s, "a", vec![msg("a", "m1", 1, false)], t);
         let a = ConversationId("a".into());
-        s.send(&a, MessageContent::Text("hi".into()), me(), 10, t).unwrap();
+        s.send(&a, MessageContent::Text("hi".into()), me(), 10, t)
+            .unwrap();
         assert!(s.open(&ConversationId("b".into()), t).unwrap().is_some());
         let changes = s.connector_lost("gone");
         assert_eq!(changes, vec![Change::Messages(a.clone())]);
@@ -1315,7 +1363,10 @@ mod tests {
         loaded(&mut s, "b", vec![msg("b", "x", 1, false)], t);
         loaded(&mut s, "a", vec![msg("a", "m1", 1, false)], t);
         let cmd = s.reconnected(t);
-        assert!(matches!(&cmd, Some(Command::LoadHistory { conversation, before_ms: None, .. }) if conversation.0 == "a"), "{cmd:?}");
+        assert!(
+            matches!(&cmd, Some(Command::LoadHistory { conversation, before_ms: None, .. }) if conversation.0 == "a"),
+            "{cmd:?}"
+        );
         assert!(s.reconnected(t).is_none(), "already on its way");
         // The newest page merges with what was cached.
         s.apply(
@@ -1336,18 +1387,33 @@ mod tests {
         let (mut s, t) = store_with(vec![conv("a", 1)]);
         loaded(&mut s, "a", vec![], t);
         let a = ConversationId("a".into());
-        s.send(&a, MessageContent::Text("hello  there".into()), me(), 1_000, t).unwrap();
+        s.send(
+            &a,
+            MessageContent::Text("hello  there".into()),
+            me(),
+            1_000,
+            t,
+        )
+        .unwrap();
         s.connector_lost("gone");
         let mut echo = msg("a", "mid.9", 2_000, true);
         echo.content = MessageContent::Text("hello there".into());
         s.apply(ConnectorEvent::Received(echo), t);
         assert_eq!(ids(&s, "a"), ["mid.9"], "the failed copy went");
 
-        s.send(&a, MessageContent::Text("one".into()), me(), 3_000, t).unwrap();
-        s.send(&a, MessageContent::Text("two".into()), me(), 4_000, t).unwrap();
+        s.send(&a, MessageContent::Text("one".into()), me(), 3_000, t)
+            .unwrap();
+        s.send(&a, MessageContent::Text("two".into()), me(), 4_000, t)
+            .unwrap();
         s.connector_lost("gone");
-        assert_eq!(s.take_last_failed(&a), Some((MessageContent::Text("two".into()), None)));
-        assert_eq!(s.take_last_failed(&a), Some((MessageContent::Text("one".into()), None)));
+        assert_eq!(
+            s.take_last_failed(&a),
+            Some((MessageContent::Text("two".into()), None))
+        );
+        assert_eq!(
+            s.take_last_failed(&a),
+            Some((MessageContent::Text("one".into()), None))
+        );
         assert_eq!(s.take_last_failed(&a), None);
     }
 }

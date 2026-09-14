@@ -68,7 +68,10 @@ pub enum AppEvent {
     /// The connector stopped and will be started again after this long.
     Restarting(Duration),
     /// A reaction, edit or unsend did not go through.
-    ActionFailed { action: String, error: String },
+    ActionFailed {
+        action: String,
+        error: String,
+    },
     Error(AppError),
 }
 
@@ -197,10 +200,16 @@ impl Direct {
             Ok(host) => {
                 self.host = Some(host);
                 self.last_status = None;
-                out.push((now, AppEvent::ConnectionChanged(ConnectionStatus::Connecting)));
+                out.push((
+                    now,
+                    AppEvent::ConnectionChanged(ConnectionStatus::Connecting),
+                ));
             }
             Err(e) => {
-                out.push((now, AppEvent::Error(AppError::Core(format!("restart failed: {e}")))));
+                out.push((
+                    now,
+                    AppEvent::Error(AppError::Core(format!("restart failed: {e}"))),
+                ));
                 self.schedule_restart(now, out);
             }
         }
@@ -268,7 +277,10 @@ impl Direct {
                     at,
                 );
                 self.account = Some(account);
-                out.push((at, AppEvent::ConnectionChanged(ConnectionStatus::Connecting)));
+                out.push((
+                    at,
+                    AppEvent::ConnectionChanged(ConnectionStatus::Connecting),
+                ));
             }
             HostEvent::Event(ev) => {
                 let mut refresh = None;
@@ -359,7 +371,9 @@ impl Direct {
             HostEvent::Exited { .. } => {
                 self.host = None;
                 self.was_down = true;
-                for c in self.store.connector_lost("the connector stopped before Messenger confirmed it; /retry sends it again") {
+                for c in self.store.connector_lost(
+                    "the connector stopped before Messenger confirmed it; /retry sends it again",
+                ) {
                     if let Change::Messages(id) = c {
                         out.push((at, AppEvent::MessageReceived(id)));
                     }
@@ -462,7 +476,12 @@ impl Direct {
 
     /// Sends a reaction (empty `emoji` removes yours); the result shows when Messenger
     /// echoes it.
-    pub fn react(&mut self, id: &ConversationId, which: Target, emoji: &str) -> Result<String, String> {
+    pub fn react(
+        &mut self,
+        id: &ConversationId,
+        which: Target,
+        emoji: &str,
+    ) -> Result<String, String> {
         let m = self.target(id, which)?;
         let (message, preview) = (m.id.clone(), preview(m));
         self.act(Command::React {
@@ -509,7 +528,11 @@ impl Direct {
         else {
             unreachable!("only message actions come here");
         };
-        if self.store.conversation(conversation).is_some_and(|c| c.end_to_end_encrypted) {
+        if self
+            .store
+            .conversation(conversation)
+            .is_some_and(|c| c.end_to_end_encrypted)
+        {
             return Err("end-to-end encrypted chats are read-only in direct mode for now".into());
         }
         if self.host.is_none() {
@@ -544,7 +567,14 @@ impl Direct {
             .is_some_and(|c| c.end_to_end_encrypted);
         let (cmd, _) = self
             .store
-            .send_reply(id, MessageContent::Text(text), reply_to, me, now_ms, Instant::now())
+            .send_reply(
+                id,
+                MessageContent::Text(text),
+                reply_to,
+                me,
+                now_ms,
+                Instant::now(),
+            )
             .map_err(|e| match e {
                 crate::aio_core::CoreError::NotSupported(_) if e2ee => {
                     "end-to-end encrypted chats are read-only in direct mode for now; \
@@ -628,7 +658,10 @@ pub fn links(text: &str) -> Vec<String> {
             let link = w[start..].trim_end_matches(['.', ',', ')', ']', '!', '?', '\'', ';', ':']);
             let ok = link.len() > "https://".len()
                 && !link.chars().any(|c| c.is_control())
-                && link.split("://").nth(1).is_some_and(|rest| !rest.is_empty());
+                && link
+                    .split("://")
+                    .nth(1)
+                    .is_some_and(|rest| !rest.is_empty());
             ok.then(|| link.to_owned())
         })
         .collect()
@@ -639,7 +672,11 @@ pub fn base64(bytes: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
         let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
         for i in 0..4 {
             if i <= chunk.len() {
@@ -657,7 +694,9 @@ pub fn preview(m: &Message) -> String {
     let text = match &m.content {
         MessageContent::Text(t) => t.split_whitespace().collect::<Vec<_>>().join(" "),
         MessageContent::Image(_) => "an image".into(),
-        MessageContent::File(x) | MessageContent::Video(x) | MessageContent::Audio(x) => x.name.clone(),
+        MessageContent::File(x) | MessageContent::Video(x) | MessageContent::Audio(x) => {
+            x.name.clone()
+        }
         MessageContent::Unsupported(k) => k.clone(),
     };
     let short: String = text.chars().take(30).collect();
@@ -701,7 +740,14 @@ pub fn to_msg_event(m: &Message) -> MsgEvent {
     };
     let mut body = body;
     if let Some(r) = &m.reply_to {
-        let short: String = r.0.chars().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect();
+        let short: String =
+            r.0.chars()
+                .rev()
+                .take(6)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
         body = format!("↪ reply to …{short}\n{body}");
     }
     if m.edited {
@@ -717,7 +763,13 @@ pub fn to_msg_event(m: &Message) -> MsgEvent {
         }
         let shown: Vec<String> = counts
             .into_iter()
-            .map(|(e, n)| if n > 1 { format!("{e}{n}") } else { e.to_owned() })
+            .map(|(e, n)| {
+                if n > 1 {
+                    format!("{e}{n}")
+                } else {
+                    e.to_owned()
+                }
+            })
             .collect();
         body.push_str(&format!("  [{}]", shown.join(" ")));
     }
@@ -757,10 +809,20 @@ pub fn allowed_media_url(u: &str) -> bool {
 pub fn media_file_name(dir: &std::path::Path, name: &str) -> PathBuf {
     let clean: String = name
         .chars()
-        .map(|c| if c == '/' || c == '\\' || c.is_control() { '_' } else { c })
+        .map(|c| {
+            if c == '/' || c == '\\' || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
         .collect();
     let clean = clean.trim_start_matches('.').trim();
-    let clean = if clean.is_empty() { "attachment" } else { clean };
+    let clean = if clean.is_empty() {
+        "attachment"
+    } else {
+        clean
+    };
     let clean: String = clean.chars().take(120).collect();
     let mut path = dir.join(&clean);
     let mut n = 1;
@@ -786,7 +848,9 @@ pub fn fetch_media(url: &str, name: &str) -> Result<PathBuf, String> {
         .timeout(Duration::from_secs(60))
         .call()
         .map_err(|e| match e {
-            ureq::Error::Status(code, _) => format!("download refused (HTTP {code}); the link may have expired"),
+            ureq::Error::Status(code, _) => {
+                format!("download refused (HTTP {code}); the link may have expired")
+            }
             other => format!("download failed: {}", other.kind()),
         })?;
     let mut bytes = Vec::new();
@@ -909,20 +973,37 @@ mod tests {
             ]
         );
         assert_eq!(d.store.conversation_list().len(), 2);
-        assert!(d.store.metrics.summary(metric::STARTUP_FIRST_LIST).is_some());
+        assert!(d
+            .store
+            .metrics
+            .summary(metric::STARTUP_FIRST_LIST)
+            .is_some());
 
         // Sending is refused where the capability is missing, accepted (pending) elsewhere.
-        assert!(d.send_text(&ConversationId("2".into()), "x".into()).is_err());
+        assert!(d
+            .send_text(&ConversationId("2".into()), "x".into())
+            .is_err());
         // No connector process here: the message stays visible as failed, not pending
         // forever, and /retry can send it later.
-        let err = d.send_text(&ConversationId("1".into()), " hi ".into()).unwrap_err();
+        let err = d
+            .send_text(&ConversationId("1".into()), " hi ".into())
+            .unwrap_err();
         assert!(err.contains("not running"), "{err}");
         let failed = &d.store.messages(&ConversationId("1".into()))[0];
-        assert!(to_msg_event(failed).body.starts_with("hi  (not sent:"), "{}", to_msg_event(failed).body);
+        assert!(
+            to_msg_event(failed).body.starts_with("hi  (not sent:"),
+            "{}",
+            to_msg_event(failed).body
+        );
         assert_eq!(to_msg_event(failed).sender, ME);
-        assert!(d.send_text(&ConversationId("1".into()), "  ".into()).is_err(), "blank");
+        assert!(
+            d.send_text(&ConversationId("1".into()), "  ".into())
+                .is_err(),
+            "blank"
+        );
 
-        tx.send((Instant::now(), HostEvent::Exited { code: None })).unwrap();
+        tx.send((Instant::now(), HostEvent::Exited { code: None }))
+            .unwrap();
         assert_eq!(
             d.poll().pop().unwrap().1,
             AppEvent::Error(AppError::ConnectorExited)
@@ -945,7 +1026,10 @@ mod tests {
         let id = ConversationId("1".into());
         d.open(&id);
         d.switch_shown(&id);
-        assert!(d.store.metrics.summary(metric::SWITCH).is_none(), "history still awaited");
+        assert!(
+            d.store.metrics.summary(metric::SWITCH).is_none(),
+            "history still awaited"
+        );
         ev(
             &tx,
             ConnectorEvent::History {
@@ -978,7 +1062,10 @@ mod tests {
         assert!(d.open(&id).is_none());
         d.switch_shown(&id);
         assert_eq!(d.store.metrics.summary(metric::SWITCH).unwrap().count, 2);
-        assert!(d.store.metrics.summary(metric::INCOMING).is_none(), "history is not live");
+        assert!(
+            d.store.metrics.summary(metric::INCOMING).is_none(),
+            "history is not live"
+        );
         let live = Message {
             id: MessageId("m2".into()),
             conversation_id: id.clone(),
@@ -1047,7 +1134,11 @@ mod tests {
         let mut m = plain("m2");
         m.reply_to = Some(MessageId("mid.$abcdef123456".into()));
         m.edited = true;
-        m.reactions = vec![("1".into(), "❤".into()), ("2".into(), "❤".into()), ("3".into(), "😆".into())];
+        m.reactions = vec![
+            ("1".into(), "❤".into()),
+            ("2".into(), "❤".into()),
+            ("3".into(), "😆".into()),
+        ];
         let body = to_msg_event(&m).body;
         assert_eq!(body, "↪ reply to …123456\nhi  (edited)  [❤2 😆]");
 
@@ -1058,7 +1149,9 @@ mod tests {
 
     #[test]
     fn only_plain_https_media_links_are_fetched() {
-        assert!(allowed_media_url("https://scontent.fsgn5-1.fna.fbcdn.net/v/t1/x.jpg?a=b"));
+        assert!(allowed_media_url(
+            "https://scontent.fsgn5-1.fna.fbcdn.net/v/t1/x.jpg?a=b"
+        ));
         assert!(allowed_media_url("https://cdn.example:8443/x"));
         for bad in [
             "http://x/y",
@@ -1107,7 +1200,11 @@ mod tests {
     fn a_connector_that_stops_is_started_again_a_few_times() {
         assert_eq!(
             [0, 1, 2].map(Direct::restart_delay),
-            [Duration::from_secs(1), Duration::from_secs(4), Duration::from_secs(16)]
+            [
+                Duration::from_secs(1),
+                Duration::from_secs(4),
+                Duration::from_secs(16)
+            ]
         );
         // A real child that exits at once.
         let mut d = Direct::start("sh", &["-c".into(), "exit 0".into()]).unwrap();
@@ -1121,12 +1218,20 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
         };
-        wait_for(&mut d, &|e| matches!(e, AppEvent::Restarting(w) if *w == Duration::from_secs(1)));
+        wait_for(
+            &mut d,
+            &|e| matches!(e, AppEvent::Restarting(w) if *w == Duration::from_secs(1)),
+        );
         assert!(!d.running());
         // Bring the restart forward instead of waiting a second.
         d.restart_at = Some(Instant::now());
-        wait_for(&mut d, &|e| *e == AppEvent::ConnectionChanged(ConnectionStatus::Connecting));
-        wait_for(&mut d, &|e| matches!(e, AppEvent::Restarting(w) if *w == Duration::from_secs(4)));
+        wait_for(&mut d, &|e| {
+            *e == AppEvent::ConnectionChanged(ConnectionStatus::Connecting)
+        });
+        wait_for(
+            &mut d,
+            &|e| matches!(e, AppEvent::Restarting(w) if *w == Duration::from_secs(4)),
+        );
         assert_eq!(d.restarts, 1);
         assert!(d.reconnect().is_ok(), "manual restart while stopped");
         assert_eq!(d.restarts, 1, "budget reset, then one used");
@@ -1143,10 +1248,15 @@ mod tests {
                 status: ConnectionStatus::AuthExpired,
             },
         );
-        tx.send((Instant::now(), HostEvent::Exited { code: Some(0) })).unwrap();
+        tx.send((Instant::now(), HostEvent::Exited { code: Some(0) }))
+            .unwrap();
         let got = d.poll();
-        assert!(got.iter().any(|(_, e)| *e == AppEvent::Error(AppError::ConnectorExited)));
-        assert!(!got.iter().any(|(_, e)| matches!(e, AppEvent::Restarting(_))));
+        assert!(got
+            .iter()
+            .any(|(_, e)| *e == AppEvent::Error(AppError::ConnectorExited)));
+        assert!(!got
+            .iter()
+            .any(|(_, e)| matches!(e, AppEvent::Restarting(_))));
         assert!(d.restart_at.is_none());
     }
 
@@ -1172,13 +1282,26 @@ mod tests {
         d.poll();
         ev(&tx, ConnectorEvent::Received(plain("m1")));
         let got: Vec<AppEvent> = d.poll().into_iter().map(|(_, e)| e).collect();
-        assert!(got.contains(&AppEvent::Incoming(ConversationId("1".into()))), "{got:?}");
+        assert!(
+            got.contains(&AppEvent::Incoming(ConversationId("1".into()))),
+            "{got:?}"
+        );
         ev(&tx, ConnectorEvent::Received(plain("m1")));
-        assert!(!d.poll().iter().any(|(_, e)| matches!(e, AppEvent::Incoming(_))), "duplicate");
+        assert!(
+            !d.poll()
+                .iter()
+                .any(|(_, e)| matches!(e, AppEvent::Incoming(_))),
+            "duplicate"
+        );
         let mut edit = plain("m1");
         edit.edited = true;
         edit.content = MessageContent::Text("hey".into());
         ev(&tx, ConnectorEvent::Received(edit));
-        assert!(!d.poll().iter().any(|(_, e)| matches!(e, AppEvent::Incoming(_))), "edit");
+        assert!(
+            !d.poll()
+                .iter()
+                .any(|(_, e)| matches!(e, AppEvent::Incoming(_))),
+            "edit"
+        );
     }
 }

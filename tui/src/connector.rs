@@ -296,18 +296,32 @@ pub fn content_to_wire(c: MessageContent) -> WireContent {
 /// A name for a chat that has neither a title nor known members: a raw thread id means
 /// nothing to a reader, its tail is enough to tell two such chats apart.
 fn untitled(id: &str) -> String {
-    let tail: String = id.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
+    let tail: String = id
+        .chars()
+        .rev()
+        .take(4)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
     format!("Chat …{tail}")
 }
 
-pub fn conversation_from_wire(c: WireConversation, account: &AccountId, platform: Platform) -> Conversation {
+pub fn conversation_from_wire(
+    c: WireConversation,
+    account: &AccountId,
+    platform: Platform,
+) -> Conversation {
     let participants: Vec<Participant> = c.participants.into_iter().map(participant).collect();
     // A one-to-one chat often has no title of its own; the other person names it.
     let title = c
         .title
         .filter(|t| !t.trim().is_empty())
         .or_else(|| {
-            let names: Vec<&str> = participants.iter().map(|p| p.display_name.as_str()).collect();
+            let names: Vec<&str> = participants
+                .iter()
+                .map(|p| p.display_name.as_str())
+                .collect();
             (!names.is_empty()).then(|| names.join(", "))
         })
         .unwrap_or_else(|| untitled(&c.id));
@@ -346,7 +360,11 @@ pub fn message_from_wire(m: WireMessage) -> Message {
     }
 }
 
-pub fn status_from_wire(status: WireStatus, attempt: u32, detail: Option<String>) -> ConnectionStatus {
+pub fn status_from_wire(
+    status: WireStatus,
+    attempt: u32,
+    detail: Option<String>,
+) -> ConnectionStatus {
     match status {
         WireStatus::Connecting => ConnectionStatus::Connecting,
         WireStatus::Connected => ConnectionStatus::Connected,
@@ -426,10 +444,17 @@ pub enum HostEvent {
     },
     Event(ConnectorEvent),
     /// A line that was not valid protocol. Its content is not kept: it may hold messages.
-    ProtocolError { line_len: usize, error: String },
+    ProtocolError {
+        line_len: usize,
+        error: String,
+    },
     /// An event from a newer protocol revision that this host does not know.
-    Ignored { event: String },
-    Exited { code: Option<i32> },
+    Ignored {
+        event: String,
+    },
+    Exited {
+        code: Option<i32>,
+    },
 }
 
 /// Maps wire events to core events once the connector has said who it is.
@@ -490,13 +515,9 @@ impl Decoder {
                     .collect(),
                 account,
             },
-            WireEvent::ConversationUpdated { conversation } => {
-                ConnectorEvent::ConversationUpdated(conversation_from_wire(
-                    conversation,
-                    &account,
-                    platform,
-                ))
-            }
+            WireEvent::ConversationUpdated { conversation } => ConnectorEvent::ConversationUpdated(
+                conversation_from_wire(conversation, &account, platform),
+            ),
             WireEvent::History {
                 conversation,
                 messages,
@@ -593,10 +614,12 @@ pub fn pump<R: Read>(reader: R, tx: &Sender<Timed>) {
         if line.is_empty() {
             continue;
         }
-        let out = decoder.decode(line).unwrap_or_else(|error| HostEvent::ProtocolError {
-            line_len: line.len(),
-            error,
-        });
+        let out = decoder
+            .decode(line)
+            .unwrap_or_else(|error| HostEvent::ProtocolError {
+                line_len: line.len(),
+                error,
+            });
         if tx.send((Instant::now(), out)).is_err() {
             return;
         }
@@ -674,8 +697,11 @@ mod tests {
         const FILE: &str = include_str!("../../docs/connector-protocol/sample.jsonl");
         let mut d = Decoder::default();
         let events: Vec<HostEvent> = FILE.lines().map(|l| d.decode(l).unwrap()).collect();
-        assert!(matches!(&events[0], HostEvent::Hello { account, platform: Platform::Messenger, .. } if account.0 == "100"));
-        let HostEvent::Event(ConnectorEvent::Conversations { conversations, .. }) = &events[2] else {
+        assert!(
+            matches!(&events[0], HostEvent::Hello { account, platform: Platform::Messenger, .. } if account.0 == "100")
+        );
+        let HostEvent::Event(ConnectorEvent::Conversations { conversations, .. }) = &events[2]
+        else {
             panic!("{:?}", events[2]);
         };
         assert_eq!(conversations[1].title, "Lan");
@@ -687,18 +713,38 @@ mod tests {
         assert!(matches!(&messages[0].content, MessageContent::Text(t) if t == "chào cả nhóm"));
         assert!(matches!(&messages[1].content, MessageContent::Image(m) if m.mime == "image/jpeg"));
         assert!(messages[1].from_me);
-        assert!(matches!(&events[6], HostEvent::Event(ConnectorEvent::SendConfirmed { local: LocalId(7), .. })));
-        assert!(matches!(&events[8], HostEvent::Event(ConnectorEvent::Status { status: ConnectionStatus::Reconnecting { attempt: 2, detail: Some(d) }, .. }) if d.contains("end of stream")));
-        assert!(matches!(&events[9], HostEvent::Event(ConnectorEvent::Status { status: ConnectionStatus::AuthExpired, .. })));
+        assert!(matches!(
+            &events[6],
+            HostEvent::Event(ConnectorEvent::SendConfirmed {
+                local: LocalId(7),
+                ..
+            })
+        ));
+        assert!(
+            matches!(&events[8], HostEvent::Event(ConnectorEvent::Status { status: ConnectionStatus::Reconnecting { attempt: 2, detail: Some(d) }, .. }) if d.contains("end of stream"))
+        );
+        assert!(matches!(
+            &events[9],
+            HostEvent::Event(ConnectorEvent::Status {
+                status: ConnectionStatus::AuthExpired,
+                ..
+            })
+        ));
         let n = events.len();
         let HostEvent::Event(ConnectorEvent::Received(edited)) = &events[n - 4] else {
             panic!("{:?}", events[n - 4]);
         };
         assert!(edited.edited && edited.reply_to.as_ref().is_some_and(|r| r.0 == "mid.0"));
-        assert!(matches!(&events[n - 3], HostEvent::Event(ConnectorEvent::Reaction { emoji, .. }) if emoji == "❤"));
-        assert!(matches!(&events[n - 2], HostEvent::Event(ConnectorEvent::Reaction { emoji, .. }) if emoji.is_empty()));
-        assert!(matches!(events.last(), Some(HostEvent::Event(ConnectorEvent::ActionFailed { action, message, .. }))
-            if action == "edit" && message.0 == "mid.4"));
+        assert!(
+            matches!(&events[n - 3], HostEvent::Event(ConnectorEvent::Reaction { emoji, .. }) if emoji == "❤")
+        );
+        assert!(
+            matches!(&events[n - 2], HostEvent::Event(ConnectorEvent::Reaction { emoji, .. }) if emoji.is_empty())
+        );
+        assert!(
+            matches!(events.last(), Some(HostEvent::Event(ConnectorEvent::ActionFailed { action, message, .. }))
+            if action == "edit" && message.0 == "mid.4")
+        );
     }
 
     #[test]
@@ -714,15 +760,20 @@ mod tests {
     #[test]
     fn events_from_a_newer_connector_are_skipped_not_fatal() {
         let ev = decoded(&[HELLO, r#"{"v":1,"event":"typing","conversation":"c"}"#]);
-        assert!(matches!(&ev[1], HostEvent::Ignored { event } if event == "typing"), "{:?}", ev[1]);
+        assert!(
+            matches!(&ev[1], HostEvent::Ignored { event } if event == "typing"),
+            "{:?}",
+            ev[1]
+        );
         let bad = decoded(&[HELLO, r#"{"v":1,"event":"received"}"#]);
         assert!(matches!(&bad[1], HostEvent::ProtocolError { .. }));
     }
-    use crate::aio_core::{Store, metric};
+    use crate::aio_core::{metric, Store};
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
-    const HELLO: &str = r#"{"v":1,"event":"hello","platform":"messenger","account":"fb:100","display_name":"Me"}"#;
+    const HELLO: &str =
+        r#"{"v":1,"event":"hello","platform":"messenger","account":"fb:100","display_name":"Me"}"#;
     const CAPS: &str = r#"{"send_text":true,"send_attachment":true,"react":true,"full_history":true,"open_marks_read":false}"#;
 
     fn decoded(lines: &[&str]) -> Vec<HostEvent> {
@@ -730,8 +781,10 @@ mod tests {
         lines
             .iter()
             .map(|l| {
-                d.decode(l)
-                    .unwrap_or_else(|e| HostEvent::ProtocolError { line_len: l.len(), error: e })
+                d.decode(l).unwrap_or_else(|e| HostEvent::ProtocolError {
+                    line_len: l.len(),
+                    error: e,
+                })
             })
             .collect()
     }
@@ -745,16 +798,26 @@ mod tests {
             ]}}"#
         );
         let evs = decoded(&[HELLO, &conv.replace('\n', "")]);
-        let HostEvent::Event(ConnectorEvent::Conversations { account, conversations }) = &evs[1] else {
+        let HostEvent::Event(ConnectorEvent::Conversations {
+            account,
+            conversations,
+        }) = &evs[1]
+        else {
             panic!("{:?}", evs[1])
         };
         assert_eq!(account.0, "fb:100");
-        assert_eq!(conversations[0].title, "Lan", "untitled DM is named by its peer");
+        assert_eq!(
+            conversations[0].title, "Lan",
+            "untitled DM is named by its peer"
+        );
         assert!(conversations[0].end_to_end_encrypted);
         assert_eq!(conversations[0].platform, Platform::Messenger);
         assert_eq!(conversations[1].title, "Nhóm");
         assert_eq!(conversations[1].unread_count, 3);
-        assert_eq!(conversations[1].participants[0].display_name, "8", "falls back to id");
+        assert_eq!(
+            conversations[1].participants[0].display_name, "8",
+            "falls back to id"
+        );
     }
 
     #[test]
@@ -766,15 +829,25 @@ mod tests {
         ]}"#
         .replace('\n', "");
         let evs = decoded(&[HELLO, &line]);
-        let HostEvent::Event(ConnectorEvent::History { messages, reached_start, .. }) = &evs[1] else {
+        let HostEvent::Event(ConnectorEvent::History {
+            messages,
+            reached_start,
+            ..
+        }) = &evs[1]
+        else {
             panic!("{:?}", evs[1])
         };
         assert!(reached_start);
         assert_eq!(messages[0].content, MessageContent::Text("chào".into()));
         assert_eq!(messages[0].sender.display_name, "Bình");
         assert!(messages[1].from_me);
-        assert!(matches!(&messages[1].content, MessageContent::Image(m) if m.remote_ref.as_deref() == Some("att:1")));
-        assert_eq!(messages[2].content, MessageContent::Unsupported("poll".into()));
+        assert!(
+            matches!(&messages[1].content, MessageContent::Image(m) if m.remote_ref.as_deref() == Some("att:1"))
+        );
+        assert_eq!(
+            messages[2].content,
+            MessageContent::Unsupported("poll".into())
+        );
     }
 
     #[test]
@@ -797,7 +870,10 @@ mod tests {
             st,
             [
                 ConnectionStatus::AuthExpired,
-                ConnectionStatus::Reconnecting { attempt: 2, detail: None },
+                ConnectionStatus::Reconnecting {
+                    attempt: 2,
+                    detail: None
+                },
                 ConnectionStatus::Reconnecting {
                     attempt: 3,
                     detail: Some("gateway: end of stream".into())
@@ -821,9 +897,14 @@ mod tests {
                 assert!(matches!(e, HostEvent::Hello { .. }));
             } else if i == 4 {
                 // An event this host does not know is skipped, not fatal.
-                assert!(matches!(e, HostEvent::Ignored { event } if event == "warp"), "{e:?}");
+                assert!(
+                    matches!(e, HostEvent::Ignored { event } if event == "warp"),
+                    "{e:?}"
+                );
             } else {
-                let HostEvent::ProtocolError { error, .. } = e else { panic!("{e:?}") };
+                let HostEvent::ProtocolError { error, .. } = e else {
+                    panic!("{e:?}")
+                };
                 assert!(!error.contains("secret-ish"));
             }
         }
@@ -843,7 +924,11 @@ mod tests {
             r#"{"v":1,"cmd":"send","conversation":"2","local":4,"content":{"type":"text","text":"hi"}}"#
         );
         let line = |c: Command| {
-            serde_json::to_string(&Envelope { v: 1, body: &command_to_wire(c) }).unwrap()
+            serde_json::to_string(&Envelope {
+                v: 1,
+                body: &command_to_wire(c),
+            })
+            .unwrap()
         };
         let conv = || ConversationId("2".into());
         let mid = || MessageId("mid.9".into());
@@ -857,15 +942,26 @@ mod tests {
             r#"{"v":1,"cmd":"send","conversation":"2","local":5,"content":{"type":"text","text":"ok"},"reply_to":"mid.9"}"#
         );
         assert_eq!(
-            line(Command::React { conversation: conv(), message: mid(), emoji: "👍".into() }),
+            line(Command::React {
+                conversation: conv(),
+                message: mid(),
+                emoji: "👍".into()
+            }),
             r#"{"v":1,"cmd":"react","conversation":"2","message":"mid.9","emoji":"👍"}"#
         );
         assert_eq!(
-            line(Command::Edit { conversation: conv(), message: mid(), text: "x".into() }),
+            line(Command::Edit {
+                conversation: conv(),
+                message: mid(),
+                text: "x".into()
+            }),
             r#"{"v":1,"cmd":"edit","conversation":"2","message":"mid.9","text":"x"}"#
         );
         assert_eq!(
-            line(Command::Unsend { conversation: conv(), message: mid() }),
+            line(Command::Unsend {
+                conversation: conv(),
+                message: mid()
+            }),
             r#"{"v":1,"cmd":"unsend","conversation":"2","message":"mid.9"}"#
         );
     }
@@ -894,8 +990,18 @@ done
         let mut store = Store::new(4, 50);
         let next = || rx.recv_timeout(Duration::from_secs(5)).expect("event").1;
 
-        let HostEvent::Hello { account, platform, display_name } = next() else { panic!() };
-        assert_eq!((platform, display_name.as_str()), (Platform::Messenger, "Me"));
+        let HostEvent::Hello {
+            account,
+            platform,
+            display_name,
+        } = next()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (platform, display_name.as_str()),
+            (Platform::Messenger, "Me")
+        );
         store.add_account(
             crate::aio_core::Account {
                 id: account.clone(),
@@ -906,19 +1012,35 @@ done
             t0,
         );
         for _ in 0..2 {
-            let HostEvent::Event(ev) = next() else { panic!() };
+            let HostEvent::Event(ev) = next() else {
+                panic!()
+            };
             store.apply(ev, Instant::now());
         }
-        assert_eq!(store.account(&account).unwrap().status, ConnectionStatus::Connected);
+        assert_eq!(
+            store.account(&account).unwrap().status,
+            ConnectionStatus::Connected
+        );
         let conv = ConversationId("2".into());
         assert_eq!(store.conversation(&conv).unwrap().title, "Nhóm");
 
-        let me = Participant { id: "100".into(), display_name: "Me".into() };
+        let me = Participant {
+            id: "100".into(),
+            display_name: "Me".into(),
+        };
         let (cmd, _) = store
-            .send(&conv, MessageContent::Text("hi".into()), me, 90, Instant::now())
+            .send(
+                &conv,
+                MessageContent::Text("hi".into()),
+                me,
+                90,
+                Instant::now(),
+            )
             .unwrap();
         host.send(cmd).unwrap();
-        let HostEvent::Event(ev) = next() else { panic!() };
+        let HostEvent::Event(ev) = next() else {
+            panic!()
+        };
         store.apply(ev, Instant::now());
         assert_eq!(store.messages(&conv)[0].id, MessageId("srv1".into()));
         assert_eq!(store.metrics.summary(metric::SEND_ACK).unwrap().count, 1);

@@ -20,7 +20,12 @@ const FB_REQUIRED: [&str; 3] = ["c_user", "xs", "datr"];
 fn bridge_dir() -> PathBuf {
     if let Ok(exe) = env::current_exe() {
         // tui/target/release/messenger-tui -> repo root -> bridge/
-        if let Some(root) = exe.parent().and_then(|p| p.parent()).and_then(|p| p.parent()).and_then(|p| p.parent()) {
+        if let Some(root) = exe
+            .parent()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
+        {
             let candidate = root.join("bridge");
             if candidate.is_dir() {
                 return candidate;
@@ -48,7 +53,8 @@ fn check_mautrix_provision(port: u16, rel_cfg: &str) -> BridgeStatus {
     let Some(secret) = read_provision_secret(rel_cfg) else {
         return BridgeStatus::Unconfigured;
     };
-    let url = format!("http://127.0.0.1:{port}/_matrix/provision/v3/whoami?user_id=%40me%3Alocalhost");
+    let url =
+        format!("http://127.0.0.1:{port}/_matrix/provision/v3/whoami?user_id=%40me%3Alocalhost");
     let resp = ureq::get(&url)
         .set("Authorization", &format!("Bearer {secret}"))
         .timeout(Duration::from_secs(3))
@@ -108,9 +114,9 @@ fn check_zalo() -> BridgeStatus {
     match resp {
         Ok(r) => match r.into_json::<Value>() {
             Ok(v) if v["state"] == "logged_in" => BridgeStatus::Connected,
-            Ok(v) => BridgeStatus::LoggedOut(
-                v["state"].as_str().unwrap_or("logged_out").to_string(),
-            ),
+            Ok(v) => {
+                BridgeStatus::LoggedOut(v["state"].as_str().unwrap_or("logged_out").to_string())
+            }
             Err(_) => BridgeStatus::Offline,
         },
         Err(_) => BridgeStatus::Offline,
@@ -214,22 +220,37 @@ pub fn extract_fb_cookies(raw: &str) -> Result<Value, String> {
     } else {
         let lower = raw.to_lowercase();
         // cURL: -b '...' / --cookie '...' / -H 'cookie: ...'
-        let header = ["-b $'", "-b '", "-b \"", "--cookie '", "--cookie \"", "cookie: "]
-            .iter()
-            .find_map(|m| lower.find(m).map(|i| (i + m.len(), m.chars().last().unwrap())))
-            .map(|(i, q)| {
-                let rest = &raw[i..];
-                let stop = if q == ' ' { ['\'', '"'] } else { [q, q] };
-                rest.split(|c| stop.contains(&c)).next().unwrap_or("")
-            })
-            .unwrap_or(raw);
+        let header = [
+            "-b $'",
+            "-b '",
+            "-b \"",
+            "--cookie '",
+            "--cookie \"",
+            "cookie: ",
+        ]
+        .iter()
+        .find_map(|m| {
+            lower
+                .find(m)
+                .map(|i| (i + m.len(), m.chars().last().unwrap()))
+        })
+        .map(|(i, q)| {
+            let rest = &raw[i..];
+            let stop = if q == ' ' { ['\'', '"'] } else { [q, q] };
+            rest.split(|c| stop.contains(&c)).next().unwrap_or("")
+        })
+        .unwrap_or(raw);
         for part in header.split(';') {
             if let Some((k, v)) = part.trim().split_once('=') {
                 map.insert(k.trim().to_string(), Value::String(v.trim().to_string()));
             }
         }
     }
-    let missing: Vec<&str> = FB_REQUIRED.iter().copied().filter(|k| !map.contains_key(*k)).collect();
+    let missing: Vec<&str> = FB_REQUIRED
+        .iter()
+        .copied()
+        .filter(|k| !map.contains_key(*k))
+        .collect();
     if !missing.is_empty() {
         return Err(format!(
             "clipboard lacks {} — copy a messenger.com request as cURL (DevTools › Network), then /login",
@@ -283,11 +304,8 @@ pub fn spawn_login(session: Arc<SessionContext>, cookies: Option<String>, tx: Se
                     url_encode(&room),
                     txn_id()
                 );
-                let sent = session.api_json(
-                    "PUT",
-                    &path,
-                    json!({ "msgtype": "m.text", "body": text }),
-                )?;
+                let sent =
+                    session.api_json("PUT", &path, json!({ "msgtype": "m.text", "body": text }))?;
                 Ok(sent["event_id"]
                     .as_str()
                     .ok_or("send: no event_id")?
@@ -309,8 +327,7 @@ pub fn spawn_login(session: Arc<SessionContext>, cookies: Option<String>, tx: Se
                 clear_clipboard();
             }
             thread::sleep(Duration::from_secs(4));
-            Ok(latest_bot_reply(&session, &room)
-                .unwrap_or_else(|| "sent, waiting for bot".into()))
+            Ok(latest_bot_reply(&session, &room).unwrap_or_else(|| "sent, waiting for bot".into()))
         })();
         let _ = tx.send(match result {
             Ok(s) => UiEvent::Status(format!("Login: {s}")),

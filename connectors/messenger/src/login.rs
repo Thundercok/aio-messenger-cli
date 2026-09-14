@@ -82,7 +82,9 @@ async fn capture(profile: &Path) -> Result<Jar> {
     let result = poll(&mut ws).await;
     let _ = ws
         .send(Message::Text(
-            json!({"id": 0, "method": "Browser.close"}).to_string().into(),
+            json!({"id": 0, "method": "Browser.close"})
+                .to_string()
+                .into(),
         ))
         .await;
     result
@@ -176,7 +178,8 @@ async fn get_cookies(ws: &mut Ws, id: &mut u64) -> Result<Vec<Value>> {
             .context("the DevTools socket closed")?
             .context("DevTools socket error")?;
         let Message::Text(text) = msg else { continue };
-        let value: Value = serde_json::from_str(text.as_str()).context("parsing a DevTools reply")?;
+        let value: Value =
+            serde_json::from_str(text.as_str()).context("parsing a DevTools reply")?;
         if value.get("id").and_then(Value::as_u64) != Some(*id) {
             continue;
         }
@@ -209,8 +212,12 @@ fn signed_in(cookies: &[Value]) -> bool {
     let has = |name: &str| {
         cookies.iter().any(|c| {
             c.get("name").and_then(Value::as_str) == Some(name)
-                && c.get("domain").and_then(Value::as_str).is_some_and(is_messenger)
-                && c.get("value").and_then(Value::as_str).is_some_and(|v| !v.is_empty())
+                && c.get("domain")
+                    .and_then(Value::as_str)
+                    .is_some_and(is_messenger)
+                && c.get("value")
+                    .and_then(Value::as_str)
+                    .is_some_and(|v| !v.is_empty())
         })
     };
     has("c_user") && has("xs")
@@ -270,7 +277,12 @@ fn find_chrome() -> Result<PathBuf> {
         }
     }
     let path = std::env::var_os("PATH").unwrap_or_default();
-    for name in ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"] {
+    for name in [
+        "google-chrome",
+        "google-chrome-stable",
+        "chromium",
+        "chromium-browser",
+    ] {
         if let Some(p) = std::env::split_paths(&path)
             .map(|d| d.join(name))
             .find(|p| p.is_file())
@@ -292,15 +304,27 @@ mod tests {
 
     #[test]
     fn signed_in_needs_both_messenger_cookies() {
-        let both = vec![c("c_user", "100", ".messenger.com"), c("xs", "s", ".messenger.com")];
+        let both = vec![
+            c("c_user", "100", ".messenger.com"),
+            c("xs", "s", ".messenger.com"),
+        ];
         assert!(signed_in(&both));
         assert!(!signed_in(&both[..1]));
         // A Facebook sign-in mid-redirect: the session messenger.com needs is not there yet.
-        let facebook = vec![c("c_user", "100", ".facebook.com"), c("xs", "s", ".facebook.com")];
+        let facebook = vec![
+            c("c_user", "100", ".facebook.com"),
+            c("xs", "s", ".facebook.com"),
+        ];
         assert!(!signed_in(&facebook));
-        let mixed = vec![c("c_user", "100", ".facebook.com"), c("xs", "s", ".messenger.com")];
+        let mixed = vec![
+            c("c_user", "100", ".facebook.com"),
+            c("xs", "s", ".messenger.com"),
+        ];
         assert!(!signed_in(&mixed));
-        let elsewhere = vec![c("c_user", "100", ".evilmessenger.com"), c("xs", "s", ".messenger.com")];
+        let elsewhere = vec![
+            c("c_user", "100", ".evilmessenger.com"),
+            c("xs", "s", ".messenger.com"),
+        ];
         assert!(!signed_in(&elsewhere));
     }
 

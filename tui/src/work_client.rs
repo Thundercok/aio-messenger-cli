@@ -926,9 +926,13 @@ mod tests {
         assert!(opts.sidebar);
         assert_eq!(opts.homeserver, DEFAULT_HOMESERVER);
 
-        let inline_opts =
-            parse_cli_args(["--memory-only", "--inline", "--lines=14", "-p", "zalo"], None, None, None)
-                .unwrap();
+        let inline_opts = parse_cli_args(
+            ["--memory-only", "--inline", "--lines=14", "-p", "zalo"],
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         assert!(inline_opts.work_client);
         assert!(!inline_opts.sidebar);
         assert_eq!(inline_opts.inline_lines, 14);
@@ -1020,6 +1024,10 @@ mod tests {
         // A homeserver that would fail validation does not matter in direct mode.
         assert!(parse_cli_args(["--direct"], Some("http://example.com"), None, None).is_ok());
         assert!(parse_cli_args(["--direct", "-w"], None, None, None).is_err());
-        assert!(!parse_cli_args(Vec::<String>::new(), None, None, None).unwrap().direct);
+        assert!(
+            !parse_cli_args(Vec::<String>::new(), None, None, None)
+                .unwrap()
+                .direct
+        );
     }
 }

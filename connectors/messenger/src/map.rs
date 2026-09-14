@@ -385,7 +385,13 @@ fn attachment_note(atts: &[&ops::Attachment]) -> Option<String> {
     }
     let parts: Vec<String> = kinds
         .into_iter()
-        .map(|(k, n)| if n == 1 { k.to_owned() } else { format!("{n} {k}s") })
+        .map(|(k, n)| {
+            if n == 1 {
+                k.to_owned()
+            } else {
+                format!("{n} {k}s")
+            }
+        })
         .collect();
     Some(format!("[+ {}]", parts.join(", ")))
 }
@@ -419,7 +425,10 @@ fn content(text: Option<String>, attachments: &[ops::Attachment], unsent: bool) 
         };
     }
     let rest: Vec<&ops::Attachment> = attachments[1..].iter().collect();
-    let base = a.attachment_id.clone().unwrap_or_else(|| "attachment".into());
+    let base = a
+        .attachment_id
+        .clone()
+        .unwrap_or_else(|| "attachment".into());
     let media = WireMedia {
         name: match attachment_note(&rest) {
             Some(note) => format!("{base} {note}"),
@@ -442,12 +451,7 @@ fn content(text: Option<String>, attachments: &[ops::Attachment], unsent: bool) 
 }
 
 /// Every message in a batch of calls, with its attachments, in op order.
-pub fn messages(
-    calls: &[&[Value]],
-    sync_group: u8,
-    me: &str,
-    dir: &Directory,
-) -> Vec<WireMessage> {
+pub fn messages(calls: &[&[Value]], sync_group: u8, me: &str, dir: &Directory) -> Vec<WireMessage> {
     let mut attachments: HashMap<String, Vec<ops::Attachment>> = HashMap::new();
     for op in calls {
         if let Some(a) = ops::attachment(op) {
@@ -461,7 +465,10 @@ pub fn messages(
         };
         let unsent = ops::unsend(op, None).is_some();
         let sender_id = m.sender_id.clone().unwrap_or_default();
-        let atts = attachments.get(&m.message_id).map(Vec::as_slice).unwrap_or(&[]);
+        let atts = attachments
+            .get(&m.message_id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
         let msg = WireMessage {
             from_me: !sender_id.is_empty() && sender_id == me,
             sender: WireParticipant {
@@ -707,7 +714,12 @@ mod tests {
         ]);
         let msgs = messages(&ls::calls(&steps), INBOX, "100", &dir);
         assert_eq!(msgs.len(), 3);
-        assert_eq!(msgs[0].content, WireContent::Text { text: "chào".into() });
+        assert_eq!(
+            msgs[0].content,
+            WireContent::Text {
+                text: "chào".into()
+            }
+        );
         assert_eq!(msgs[0].sender.name.as_deref(), Some("Lan"));
         assert!(!msgs[0].from_me);
         assert!(msgs[1].from_me);
@@ -769,6 +781,9 @@ mod tests {
         assert_eq!(dir.conversation("111").unwrap().title, None);
         let later = steps(vec![contact("200", "Lan")]);
         assert_eq!(dir.learn(&ls::calls(&later), INBOX), ["111"]);
-        assert_eq!(dir.conversation("111").unwrap().title.as_deref(), Some("Lan"));
+        assert_eq!(
+            dir.conversation("111").unwrap().title.as_deref(),
+            Some("Lan")
+        );
     }
 }
