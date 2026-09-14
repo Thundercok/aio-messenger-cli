@@ -178,12 +178,20 @@ pub enum ConnectorEvent {
         local: LocalId,
         error: String,
     },
-    /// `actor` reacted with `emoji`, replacing their earlier reaction to that message.
+    /// `actor` reacted with `emoji`, replacing their earlier reaction to that message; an
+    /// empty `emoji` takes it away.
     Reaction {
         conversation: ConversationId,
         message: MessageId,
         actor: String,
         emoji: String,
+    },
+    /// A reaction, edit or unsend did not go through (or was not confirmed).
+    ActionFailed {
+        conversation: ConversationId,
+        message: MessageId,
+        action: String,
+        error: String,
     },
 }
 
@@ -202,10 +210,26 @@ pub enum Command {
         conversation: ConversationId,
         local: LocalId,
         content: MessageContent,
+        reply_to: Option<MessageId>,
     },
     /// Conversations older than the ones listed.
     LoadMoreConversations {
         account: AccountId,
+    },
+    /// This account's reaction on a message; empty `emoji` removes it.
+    React {
+        conversation: ConversationId,
+        message: MessageId,
+        emoji: String,
+    },
+    Edit {
+        conversation: ConversationId,
+        message: MessageId,
+        text: String,
+    },
+    Unsend {
+        conversation: ConversationId,
+        message: MessageId,
     },
 }
 
@@ -509,6 +533,19 @@ impl Store {
         now_ms: i64,
         now: Instant,
     ) -> Result<(Command, Change), CoreError> {
+        self.send_reply(id, content, None, me, now_ms, now)
+    }
+
+    /// `send`, as a reply to `reply_to` when given.
+    pub fn send_reply(
+        &mut self,
+        id: &ConversationId,
+        content: MessageContent,
+        reply_to: Option<MessageId>,
+        me: Participant,
+        now_ms: i64,
+        now: Instant,
+    ) -> Result<(Command, Change), CoreError> {
         let conv = self
             .conversations
             .get_mut(id)
@@ -532,7 +569,7 @@ impl Store {
             timestamp_ms: now_ms,
             content: content.clone(),
             delivery: Delivery::Pending(local),
-            reply_to: None,
+            reply_to: reply_to.clone(),
             edited: false,
             reactions: Vec::new(),
         });
@@ -542,6 +579,7 @@ impl Store {
                 conversation: id.clone(),
                 local,
                 content,
+                reply_to,
             },
             Change::Messages(id.clone()),
         ))
@@ -594,7 +632,10 @@ impl Store {
 
     /// The newest failed message of ours in `id`, taken out of the view so it can be sent
     /// again.
-    pub fn take_last_failed(&mut self, id: &ConversationId) -> Option<MessageContent> {
+    pub fn take_last_failed(
+        &mut self,
+        id: &ConversationId,
+    ) -> Option<(MessageContent, Option<MessageId>)> {
         let conv = self.conversations.get_mut(id)?;
         let pos = conv
             .messages
@@ -602,7 +643,7 @@ impl Store {
             .rposition(|m| m.from_me && matches!(m.delivery, Delivery::Failed(_)))?;
         let m = conv.messages.remove(pos);
         conv.ids.remove(&m.id);
-        Some(m.content)
+        Some((m.content, m.reply_to))
     }
 
     pub fn apply(&mut self, event: ConnectorEvent, now: Instant) -> Vec<Change> {
@@ -742,13 +783,20 @@ impl Store {
                 else {
                     return vec![];
                 };
-                match m.reactions.iter_mut().find(|(a, _)| *a == actor) {
-                    Some((_, e)) if *e == emoji => return vec![],
-                    Some((_, e)) => *e = emoji,
+                let pos = m.reactions.iter().position(|(a, _)| *a == actor);
+                match pos {
+                    None if emoji.is_empty() => return vec![],
+                    Some(i) if emoji.is_empty() => {
+                        m.reactions.remove(i);
+                    }
+                    Some(i) if m.reactions[i].1 == emoji => return vec![],
+                    Some(i) => m.reactions[i].1 = emoji,
                     None => m.reactions.push((actor, emoji)),
                 }
                 vec![Change::Messages(conversation)]
             }
+            // Nothing to change in the model; the host tells the user.
+            ConnectorEvent::ActionFailed { .. } => vec![],
         }
     }
 
@@ -1199,6 +1247,11 @@ mod tests {
                 t
             )
             .is_empty());
+        // An empty emoji takes that person's reaction away, once.
+        assert!(!s.apply(react("1", ""), t).is_empty());
+        assert!(s.apply(react("1", ""), t).is_empty());
+        let r = &s.messages(&ConversationId("a".into()))[0].reactions;
+        assert_eq!(r, &vec![("2".to_string(), "❤".to_string())]);
     }
 
     #[test]
@@ -1254,8 +1307,8 @@ mod tests {
         s.send(&a, MessageContent::Text("one".into()), me(), 3_000, t).unwrap();
         s.send(&a, MessageContent::Text("two".into()), me(), 4_000, t).unwrap();
         s.connector_lost("gone");
-        assert_eq!(s.take_last_failed(&a), Some(MessageContent::Text("two".into())));
-        assert_eq!(s.take_last_failed(&a), Some(MessageContent::Text("one".into())));
+        assert_eq!(s.take_last_failed(&a), Some((MessageContent::Text("two".into()), None)));
+        assert_eq!(s.take_last_failed(&a), Some((MessageContent::Text("one".into()), None)));
         assert_eq!(s.take_last_failed(&a), None);
     }
 }

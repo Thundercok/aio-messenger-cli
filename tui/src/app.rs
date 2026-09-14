@@ -16,7 +16,7 @@ use crate::{
         spawn_load_rooms, spawn_send_file, spawn_send_message, spawn_sync_loop, FrecencyEntry,
         MsgEvent, Room, UiEvent,
     },
-    direct::{self, AppError, AppEvent, Direct, SendResult},
+    direct::{self, AppError, AppEvent, Direct, SendResult, Target},
     platform::{BridgeHealth, BridgeStatus, PlatformFilter},
     work_client::{
         wipe_string, SessionContext, WORK_CLIENT_DISK_ERR, WORK_CLIENT_LOGIN_ERR,
@@ -82,6 +82,8 @@ pub struct App {
     /// The terminal has focus (from focus events; true when the terminal sends none).
     pub focused: bool,
     bell: bool,
+    /// A first `/unsend`: which message, in which chat, until when a second one confirms.
+    unsend_armed: Option<(String, crate::aio_core::MessageId, std::time::Instant)>,
 }
 
 impl Drop for App {
@@ -158,6 +160,7 @@ impl App {
             max_scroll: std::cell::Cell::new(u16::MAX),
             focused: true,
             bell: false,
+            unsend_armed: None,
         }
     }
 
@@ -792,6 +795,12 @@ impl App {
                 Err(e) => format!("Not restarted: {e}"),
             },
             "/p" | "/paste" | "/send" => "Sending files is not available in direct mode yet".into(),
+            "/react" | "/unreact" | "/reply" | "/edit" | "/unsend" => {
+                let Some(rid) = self.current_room.clone() else {
+                    return true;
+                };
+                self.message_action(cmd, rid, msg)
+            }
             "/status" | "/metrics" => {
                 let d = self.direct.as_ref().expect("direct mode");
                 let state = if d.running() { "running" } else { "stopped" };
@@ -808,13 +817,84 @@ impl App {
                     Err(e) => direct_error_text(&e),
                 }
             }
-            "/help" | "/?" => "direct · /older /more history · /retry · /reconnect · /o open \
-                               /s save media · /status · /all /m filter · /lines N · /r \
-                               refresh · ^O pick · ^F full · /q"
+            "/help" | "/?" => "direct · /reply TEXT · /react 👍 [N] · /unreact [N] · /edit TEXT · \
+                               /unsend · /older /more history · /retry · /reconnect · /o /s media \
+                               · /status · Alt+Enter new line · /lines N · ^O pick · ^F full · /q"
                 .into(),
             _ => return false,
         };
         true
+    }
+
+    /// `/reply TEXT` answers the newest message from someone else; `/react EMOJI [N]` and
+    /// `/unreact [N]` act on that message, or on the N-th newest; `/edit TEXT` and
+    /// `/unsend` act on your newest sent message, `/unsend` only when typed twice.
+    fn message_action(&mut self, cmd: &str, rid: String, msg: &str) -> String {
+        let id = ConversationId(rid.clone());
+        let rest = msg[cmd.len()..].trim();
+        let d = self.direct.as_mut().expect("direct mode");
+        if cmd != "/unsend" {
+            self.unsend_armed = None;
+        }
+        let res = match cmd {
+            "/reply" if rest.is_empty() => Err("type the reply after /reply".into()),
+            "/reply" => {
+                let r = d.reply(&id, rest.to_owned());
+                if r.is_ok() {
+                    self.record_send(&rid);
+                }
+                r.map(|to| format!("Replying to {to}"))
+            }
+            "/react" | "/unreact" => {
+                let mut words = rest.split_whitespace();
+                let (emoji, n) = if cmd == "/react" {
+                    (words.next().unwrap_or(""), words.next())
+                } else {
+                    ("", words.next())
+                };
+                let which = match n.map(str::parse::<usize>) {
+                    None => Ok(Target::NewestFromOthers),
+                    Some(Ok(n)) if n >= 1 => Ok(Target::Nth(n)),
+                    Some(_) => Err("N counts back from the newest message: 1, 2, 3…".to_string()),
+                };
+                if cmd == "/react" && emoji.is_empty() {
+                    Err("type an emoji after /react, like /react 👍".into())
+                } else {
+                    which.and_then(|w| d.react(&id, w, emoji)).map(|to| {
+                        if emoji.is_empty() {
+                            format!("Removing your reaction on {to}…")
+                        } else {
+                            format!("Reacting {emoji} to {to}…")
+                        }
+                    })
+                }
+            }
+            "/edit" if rest.is_empty() => Err("type the new text after /edit".into()),
+            "/edit" => d.edit_last(&id, rest).map(|m| format!("Changing {m}…")),
+            _ => {
+                let now = std::time::Instant::now();
+                match self.unsend_armed.take() {
+                    Some((r, m, until)) if r == rid && now < until => {
+                        d.unsend(&id, m).map(|()| "Removing it for everyone…".into())
+                    }
+                    _ => match d.target(&id, Target::MyNewest) {
+                        Ok(m) => {
+                            let what = direct::preview(m);
+                            self.unsend_armed =
+                                Some((rid, m.id.clone(), now + std::time::Duration::from_secs(10)));
+                            Ok(format!(
+                                "Type /unsend again within 10 s to remove {what} for everyone"
+                            ))
+                        }
+                        Err(e) => Err(e),
+                    },
+                }
+            }
+        };
+        if cmd == "/reply" {
+            self.project_messages(&id);
+        }
+        res.unwrap_or_else(|e| format!("Not done: {e}"))
     }
 
     fn submit_direct(&mut self, rid: String, msg: String) {
@@ -896,6 +976,15 @@ impl App {
                 AppEvent::ConversationUpdated(_) => rooms_changed = true,
                 AppEvent::MessageReceived(c) | AppEvent::MessageSent(SendResult::Confirmed(c)) => {
                     touched.push(c);
+                }
+                AppEvent::ActionFailed { action, error } => {
+                    let what = match action.as_str() {
+                        "react" => "Reaction",
+                        "edit" => "Edit",
+                        "unsend" => "Unsend",
+                        _ => "Action",
+                    };
+                    self.status = format!("{what} not done: {error}");
                 }
                 AppEvent::MessageSent(SendResult::Failed {
                     conversation,
@@ -1058,14 +1147,35 @@ impl App {
 
     // --- Input editing (with readline shortcuts) ---
 
+    /// A pasted block keeps its line breaks, so a multi-line message goes out
+    /// as one message with its lines. Login cookies and slash commands stay on
+    /// one line.
     pub fn handle_paste(&mut self, text: &str) {
-        let flat = text
-            .replace("\\\r\n", " ")
-            .replace("\\\n", " ")
-            .replace(['\r', '\n'], " ");
-        for c in flat.chars() {
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let one_line = self.login_mode
+            || self.input.starts_with('/')
+            || (self.input.is_empty() && text.starts_with('/'));
+        let text = if one_line {
+            text.replace("\\\n", " ").replace('\n', " ")
+        } else {
+            text.trim_end_matches('\n').to_string()
+        };
+        for c in text.chars() {
             self.insert_char(c);
         }
+    }
+
+    /// Inserts a line break (Alt+Enter), except in login or a slash command.
+    pub fn insert_newline(&mut self) {
+        if !self.login_mode && !self.input.starts_with('/') {
+            self.insert_char('\n');
+        }
+    }
+
+    /// The input as shown in its one-line box: each line break is drawn as ↵,
+    /// one column wide, so cursor columns stay the same as char counts.
+    pub fn input_display(&self) -> String {
+        self.input.chars().map(|c| if c == '\n' { '↵' } else { c }).collect()
     }
 
     pub fn insert_char(&mut self, c: char) {
@@ -1246,6 +1356,32 @@ mod tests {
     }
 
     #[test]
+    fn a_pasted_block_keeps_its_lines_but_commands_and_login_stay_flat() {
+        let mut app = test_app();
+        app.handle_paste("dòng một\r\ndòng hai\n");
+        assert_eq!(app.input, "dòng một\ndòng hai");
+        assert_eq!(app.input_display(), "dòng một↵dòng hai");
+        assert_eq!(
+            app.input_display().chars().count(),
+            app.input.chars().count()
+        );
+        app.insert_newline();
+        app.insert_char('3');
+        assert_eq!(app.input, "dòng một\ndòng hai\n3");
+
+        let mut app = test_app();
+        app.handle_paste("/send a\nb");
+        assert_eq!(app.input, "/send a b");
+        app.insert_newline();
+        assert_eq!(app.input, "/send a b");
+
+        let mut app = test_app();
+        app.login_mode = true;
+        app.handle_paste("c_user=1\nxs=2");
+        assert_eq!(app.input, "c_user=1 xs=2");
+    }
+
+    #[test]
     fn lines_command_clamps_height() {
         let mut app = test_app();
         assert_eq!(
@@ -1385,6 +1521,101 @@ done
         // Nothing went through the Matrix channel.
         assert!(app.rx.try_recv().is_err());
         assert!(app.frecency.contains_key("222"));
+        drop(app);
+    }
+
+    #[test]
+    fn replies_reactions_edits_and_unsends_against_a_fake_connector() {
+        use crate::connector::ConnectorHost;
+        use std::process::Stdio;
+        use std::time::{Duration, Instant};
+
+        const FULL: &str = r#"{"send_text":true,"send_attachment":false,"react":true,"full_history":true,"open_marks_read":false}"#;
+        let script = format!(
+            r#"echo '{{"v":1,"event":"hello","platform":"messenger","account":"100"}}'
+echo '{{"v":1,"event":"status","status":"connected"}}'
+echo '{{"v":1,"event":"conversations","conversations":[{{"id":"222","title":"Team","is_group":true,"last_activity_ms":20,"capabilities":{FULL}}}]}}'
+while IFS= read -r line; do
+  case "$line" in
+    *'"cmd":"load_history"'*) echo '{{"v":1,"event":"history","conversation":"222","reached_start":true,"messages":[{{"id":"mid.0","conversation":"222","sender":{{"id":"100","name":"Me"}},"from_me":true,"ts_ms":14,"content":{{"type":"text","text":"của tôi"}}}},{{"id":"mid.1","conversation":"222","sender":{{"id":"200","name":"Lan"}},"ts_ms":15,"content":{{"type":"text","text":"chào cả nhóm"}}}}]}}' ;;
+    *'"cmd":"send"'*'"reply_to":"mid.1"'*) echo '{{"v":1,"event":"send_confirmed","conversation":"222","local":1,"id":"mid.5","ts_ms":40}}' ;;
+    *'"cmd":"send"'*) echo '{{"v":1,"event":"send_failed","conversation":"222","local":1,"error":"no reply_to"}}' ;;
+    *'"cmd":"react"'*'"mid.1"'*'"👍"'*) echo '{{"v":1,"event":"reaction","conversation":"222","message":"mid.1","actor":"100","emoji":"👍"}}' ;;
+    *'"cmd":"react"'*'"emoji":""'*) echo '{{"v":1,"event":"reaction","conversation":"222","message":"mid.1","actor":"100","emoji":""}}' ;;
+    *'"cmd":"react"'*) echo '{{"v":1,"event":"action_failed","conversation":"222","message":"mid.0","action":"react","error":"Messenger did not confirm it in time; it may still apply"}}' ;;
+    *'"cmd":"edit"'*'"mid.5"'*) echo '{{"v":1,"event":"received","message":{{"id":"mid.5","conversation":"222","sender":{{"id":"100","name":"Me"}},"from_me":true,"ts_ms":40,"content":{{"type":"text","text":"ừ nhé"}},"reply_to":"mid.1","edited":true}}}}' ;;
+    *'"cmd":"unsend"'*'"mid.5"'*) echo '{{"v":1,"event":"received","message":{{"id":"mid.5","conversation":"222","sender":{{"id":"100","name":"Me"}},"from_me":true,"ts_ms":40,"content":{{"type":"unsupported","kind":"unsent"}}}}}}' ;;
+    *'"cmd":"shutdown"'*) exit 0 ;;
+  esac
+done
+"#
+        );
+        let (tx, rx) = mpsc::channel();
+        let host = ConnectorHost::spawn("sh", &["-c".into(), script], Stdio::null(), tx).unwrap();
+        let session = Arc::new(SessionContext::new(
+            "direct:".into(),
+            direct::ME.into(),
+            SecretString::new(String::new()),
+            false,
+            false,
+        ));
+        let mut app = App::new_direct(
+            session,
+            true,
+            None,
+            PlatformFilter::All,
+            DEFAULT_INLINE_LINES,
+            Direct::with(Some(host), rx),
+        );
+        let wait = |app: &mut App, what: &str, done: &dyn Fn(&App) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !done(app) {
+                assert!(Instant::now() < deadline, "timed out waiting for {what}: {}", app.status);
+                app.handle_events();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let last = |a: &App| a.messages["222"].last().map(|m| m.body.clone()).unwrap_or_default();
+        wait(&mut app, "history", &|a| a.messages.get("222").is_some_and(|m| m.len() == 2));
+
+        // Nothing of mine has a server id yet besides mid.0; edits go to my newest.
+        app.execute_input("/reply".into(), false);
+        assert!(app.status.contains("type the reply"), "{}", app.status);
+        app.execute_input("/reply ừ".into(), false);
+        assert!(app.status.contains("Lan's “chào cả nhóm”"), "{}", app.status);
+        wait(&mut app, "the reply's confirmation", &|a| {
+            a.messages["222"].len() == 3 && !last(a).contains("sending")
+        });
+        assert!(last(&app).contains("reply to"), "{}", last(&app));
+
+        app.execute_input("/react 👍".into(), false);
+        assert!(app.status.starts_with("Reacting 👍 to Lan's"), "{}", app.status);
+        wait(&mut app, "the reaction", &|a| a.messages["222"][1].body.contains("[👍]"));
+        app.execute_input("/unreact".into(), false);
+        wait(&mut app, "the reaction removed", &|a| !a.messages["222"][1].body.contains('👍'));
+        app.execute_input("/react ❤ 3".into(), false);
+        wait(&mut app, "the refused reaction", &|a| a.status.starts_with("Reaction not done"));
+        app.execute_input("/react ❤ 9".into(), false);
+        assert!(app.status.contains("not loaded"), "{}", app.status);
+        app.execute_input("/react ❤ x".into(), false);
+        assert!(app.status.contains("counts back"), "{}", app.status);
+        app.execute_input("/react".into(), false);
+        assert!(app.status.contains("type an emoji"), "{}", app.status);
+
+        app.execute_input("/edit ừ nhé".into(), false);
+        assert!(app.status.starts_with("Changing your “ừ”"), "{}", app.status);
+        wait(&mut app, "the edit", &|a| last(a).contains("ừ nhé") && last(a).contains("(edited)"));
+
+        app.execute_input("/unsend".into(), false);
+        assert!(app.status.contains("again within 10 s"), "{}", app.status);
+        assert!(!last(&app).contains("removed"));
+        // Anything else in between disarms it.
+        app.execute_input("/react 👍".into(), false);
+        app.execute_input("/unsend".into(), false);
+        assert!(app.status.contains("again within 10 s"), "{}", app.status);
+        app.execute_input("/unsend".into(), false);
+        assert!(app.status.contains("Removing it"), "{}", app.status);
+        wait(&mut app, "the unsend", &|a| last(a).contains("removed"));
         drop(app);
     }
 

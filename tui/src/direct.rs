@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use crate::aio_core::{
     Account, AccountId, Change, Command, ConnectionStatus, ConnectorEvent, ConversationId,
-    Delivery, Message, MessageContent, Participant, Store,
+    Delivery, Message, MessageContent, MessageId, Participant, Store,
 };
 use crate::connector::{ConnectorHost, HostEvent, Timed};
 use crate::matrix::MsgEvent;
@@ -67,7 +67,20 @@ pub enum AppEvent {
     Incoming(ConversationId),
     /// The connector stopped and will be started again after this long.
     Restarting(Duration),
+    /// A reaction, edit or unsend did not go through.
+    ActionFailed { action: String, error: String },
     Error(AppError),
+}
+
+/// Which message a `/react`, `/reply`, `/edit` or `/unsend` is about.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Target {
+    /// The newest message someone else sent.
+    NewestFromOthers,
+    /// The n-th newest message (1 = newest), anyone's.
+    Nth(usize),
+    /// The newest message this account sent that Messenger has confirmed.
+    MyNewest,
 }
 
 pub struct Direct {
@@ -303,6 +316,10 @@ impl Direct {
                         conversation: conversation.clone(),
                         error: error.clone(),
                     }),
+                    ConnectorEvent::ActionFailed { action, error, .. } => AppEvent::ActionFailed {
+                        action: action.clone(),
+                        error: error.clone(),
+                    },
                 };
                 let is_list = matches!(ev, ConnectorEvent::Conversations { .. });
                 let incoming = match &ev {
@@ -400,7 +417,7 @@ impl Direct {
     /// `/retry`: sends the newest failed message in `id` again.
     pub fn retry(&mut self, id: &ConversationId) -> Result<(), String> {
         match self.store.take_last_failed(id) {
-            Some(MessageContent::Text(t)) => self.send_text(id, t),
+            Some((MessageContent::Text(t), reply_to)) => self.send_text_reply(id, t, reply_to),
             Some(_) => Err("only text can be sent again".into()),
             None => Err("no failed message in this chat".into()),
         }
@@ -417,6 +434,101 @@ impl Direct {
 
     /// Shows `text` as pending at once and hands it to the connector.
     pub fn send_text(&mut self, id: &ConversationId, text: String) -> Result<(), String> {
+        self.send_text_reply(id, text, None)
+    }
+
+    /// The message a command is about: one with a server id, never a pending local copy.
+    pub fn target(&self, id: &ConversationId, which: Target) -> Result<&Message, String> {
+        let sent = |m: &&Message| !m.id.0.starts_with("local:");
+        let msgs = self.store.messages(id);
+        let found = match which {
+            Target::NewestFromOthers => msgs.iter().rev().filter(sent).find(|m| !m.from_me),
+            Target::Nth(n) => msgs.iter().rev().filter(sent).nth(n.max(1) - 1),
+            Target::MyNewest => msgs
+                .iter()
+                .rev()
+                .filter(sent)
+                .find(|m| m.from_me && !matches!(m.content, MessageContent::Unsupported(_))),
+        };
+        found.ok_or_else(|| {
+            match which {
+                Target::NewestFromOthers => "no message from anyone else loaded in this chat",
+                Target::Nth(_) => "that many messages are not loaded in this chat",
+                Target::MyNewest => "no sent message of yours loaded in this chat",
+            }
+            .to_string()
+        })
+    }
+
+    /// Sends a reaction (empty `emoji` removes yours); the result shows when Messenger
+    /// echoes it.
+    pub fn react(&mut self, id: &ConversationId, which: Target, emoji: &str) -> Result<String, String> {
+        let m = self.target(id, which)?;
+        let (message, preview) = (m.id.clone(), preview(m));
+        self.act(Command::React {
+            conversation: id.clone(),
+            message,
+            emoji: emoji.trim().to_owned(),
+        })?;
+        Ok(preview)
+    }
+
+    pub fn edit_last(&mut self, id: &ConversationId, text: &str) -> Result<String, String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("nothing to change it to".into());
+        }
+        let m = self.target(id, Target::MyNewest)?;
+        let (message, preview) = (m.id.clone(), preview(m));
+        self.act(Command::Edit {
+            conversation: id.clone(),
+            message,
+            text: text.to_owned(),
+        })?;
+        Ok(preview)
+    }
+
+    pub fn unsend(&mut self, id: &ConversationId, message: MessageId) -> Result<(), String> {
+        self.act(Command::Unsend {
+            conversation: id.clone(),
+            message,
+        })
+    }
+
+    pub fn reply(&mut self, id: &ConversationId, text: String) -> Result<String, String> {
+        let m = self.target(id, Target::NewestFromOthers)?;
+        let (to, preview) = (m.id.clone(), preview(m));
+        self.send_text_reply(id, text, Some(to))?;
+        Ok(preview)
+    }
+
+    fn act(&mut self, cmd: Command) -> Result<(), String> {
+        let (Command::React { conversation, .. }
+        | Command::Edit { conversation, .. }
+        | Command::Unsend { conversation, .. }) = &cmd
+        else {
+            unreachable!("only message actions come here");
+        };
+        if self.store.conversation(conversation).is_some_and(|c| c.end_to_end_encrypted) {
+            return Err("end-to-end encrypted chats are read-only in direct mode for now".into());
+        }
+        if self.host.is_none() {
+            return Err("the connector is not running".into());
+        }
+        match self.send(cmd) {
+            None => Ok(()),
+            Some(_) => Err("the connector is not running".into()),
+        }
+    }
+
+    /// Shows `text` as pending at once and hands it to the connector, as a reply to
+    /// `reply_to` when given.
+    pub fn send_text_reply(
+        &mut self,
+        id: &ConversationId,
+        text: String,
+        reply_to: Option<MessageId>,
+    ) -> Result<(), String> {
         let text = text.trim().to_owned();
         if text.is_empty() {
             return Err("nothing to send".into());
@@ -432,7 +544,7 @@ impl Direct {
             .is_some_and(|c| c.end_to_end_encrypted);
         let (cmd, _) = self
             .store
-            .send(id, MessageContent::Text(text), me, now_ms, Instant::now())
+            .send_reply(id, MessageContent::Text(text), reply_to, me, now_ms, Instant::now())
             .map_err(|e| match e {
                 crate::aio_core::CoreError::NotSupported(_) if e2ee => {
                     "end-to-end encrypted chats are read-only in direct mode for now; \
@@ -504,6 +616,27 @@ impl Direct {
             self.store.metrics.counter(core::RECONNECTS)
         ));
         parts.join(" · ")
+    }
+}
+
+/// A few words of a message, to say which one a command acted on.
+pub fn preview(m: &Message) -> String {
+    let text = match &m.content {
+        MessageContent::Text(t) => t.split_whitespace().collect::<Vec<_>>().join(" "),
+        MessageContent::Image(_) => "an image".into(),
+        MessageContent::File(x) | MessageContent::Video(x) | MessageContent::Audio(x) => x.name.clone(),
+        MessageContent::Unsupported(k) => k.clone(),
+    };
+    let short: String = text.chars().take(30).collect();
+    let short = if short.chars().count() < text.chars().count() {
+        format!("{short}…")
+    } else {
+        short
+    };
+    if m.from_me {
+        format!("your “{short}”")
+    } else {
+        format!("{}'s “{short}”", m.sender.display_name)
     }
 }
 

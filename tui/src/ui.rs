@@ -77,6 +77,10 @@ fn handle_readline_key(app: &mut App, key: &KeyEvent) -> bool {
             app.delete_forward();
             true
         }
+        KeyCode::Enter if key.modifiers.contains(KeyModifiers::ALT) => {
+            app.insert_newline();
+            true
+        }
         _ => false,
     }
 }
@@ -529,7 +533,7 @@ pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
 
             let prompt_prefix = "› ";
             let max_in = rows[2].width.saturating_sub(3) as usize;
-            let chars: Vec<char> = app.input.chars().collect();
+            let chars: Vec<char> = app.input_display().chars().collect();
             let cursor_char = app.input[..app.cursor_byte].chars().count();
             let scroll_x = cursor_char.saturating_sub(max_in);
             let visible: String = chars.iter().skip(scroll_x).take(max_in + 1).collect();
@@ -923,7 +927,7 @@ fn draw_input(f: &mut Frame, app: &App, area: Rect) {
 
     let inner = block.inner(area);
     let max_in = inner.width.saturating_sub(1) as usize;
-    let chars: Vec<char> = app.input.chars().collect();
+    let chars: Vec<char> = app.input_display().chars().collect();
     let cursor_char = app.input[..app.cursor_byte].chars().count();
     let scroll_x = cursor_char.saturating_sub(max_in);
     let visible: String = chars.iter().skip(scroll_x).take(max_in + 1).collect();

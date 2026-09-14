@@ -23,15 +23,20 @@ connector stopped, `/o` and `/s` to open or save the newest attachment
 (`~/Downloads/messenger`), `/status` for timings. `AIO_BELL=0` turns off the terminal bell
 for new messages.
 
+- `/reply TEXT` answers the newest message from someone else.
+- `/react 👍` reacts to that message; `/react 👍 3` to the third newest; `/unreact [N]` removes yours.
+- `/edit TEXT` changes your newest sent message; `/unsend` (typed twice within 10 s) removes it for everyone.
+- A pasted block keeps its line breaks; Alt+Enter adds one.
+
 The login flow is manual: sign in on messenger.com, complete any security checks, and let the connector verify the session before saving it. It does not ask for your password or pasted cookies.
 
 ### Current support
 
 - Group conversations: list, paged history, live messages, and text sending.
 - Unnamed groups: displayed using member names, or a member count when names are unavailable.
-- Edits, replies and reactions: shown. Received attachments: open or save by link.
+- Edits, replies and reactions: shown, and can be sent (`/reply`, `/react`, `/edit`, `/unsend`; sending these has not been tried on a real account yet). Received attachments: open or save by link.
 - End-to-end encrypted 1:1 chats: listed, but read-only; history and sending are not available through the web gateway.
-- Sending attachments or reactions, read receipts, typing: not implemented.
+- Sending attachments, read receipts, typing: not implemented.
 
 **Status:** tested offline; real-account behavior and performance have not yet been validated.
 Sign-in, listing and group names were confirmed on a real account; history, sending, edits,
