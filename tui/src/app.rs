@@ -93,6 +93,8 @@ pub struct App {
     pub inline_lines: u16,
     pub input: String,
     pub cursor_byte: usize,
+    /// Unsent text of the chats you switched away from, put back when you return.
+    pub drafts: HashMap<String, String>,
     pub scroll_from_bottom: u16,
     pub status: String,
     /// The /help text, shown in place of the messages until the next Enter.
@@ -184,6 +186,7 @@ impl App {
             inline_lines: inline_lines.clamp(MIN_INLINE_LINES, MAX_INLINE_LINES),
             input: String::new(),
             cursor_byte: 0,
+            drafts: HashMap::new(),
             scroll_from_bottom: 0,
             status: "Loading chats…".into(),
             help: None,
@@ -308,6 +311,7 @@ impl App {
         let vis = self.visible_indices();
         if vis.is_empty() {
             self.list_state.select(None);
+            self.park_draft();
             self.current_room = None;
             return;
         }
@@ -315,6 +319,9 @@ impl App {
         self.list_state.select(Some(idx));
         let rid = self.rooms[vis[idx]].id.clone();
         let switched = self.current_room.as_deref() != Some(rid.as_str());
+        if switched {
+            self.swap_draft(&rid);
+        }
         self.current_room = Some(rid.clone());
         self.scroll_from_bottom = 0;
         if self.direct.is_some() {
@@ -324,6 +331,31 @@ impl App {
             return;
         }
         spawn_load_messages(Arc::clone(&self.session), rid, self.tx.clone());
+    }
+
+    /// Keeps what was typed with the chat it was typed in, so half a message never
+    /// follows you into another chat. Text typed before any chat was open stays.
+    fn swap_draft(&mut self, to: &str) {
+        let had_chat = self.current_room.is_some();
+        self.park_draft();
+        if had_chat || self.input.is_empty() {
+            self.input = self.drafts.remove(to).unwrap_or_default();
+            self.cursor_byte = self.input.len();
+        }
+    }
+
+    /// Puts the open chat's unsent text aside (or forgets it when empty).
+    fn park_draft(&mut self) {
+        let Some(from) = self.current_room.clone() else {
+            return;
+        };
+        let draft = std::mem::take(&mut self.input);
+        self.cursor_byte = 0;
+        if draft.trim().is_empty() || self.login_mode || draft.starts_with("/login") {
+            self.drafts.remove(&from);
+        } else {
+            self.drafts.insert(from, draft);
+        }
     }
 
     pub fn move_selection(&mut self, delta: isize) {
@@ -2797,6 +2829,33 @@ done
         app.handle_events();
         assert_eq!(app.status, "2 chats");
         assert_eq!(app.current_room.as_deref(), Some("1"));
+
+        let (mut app, tx) = make(Some("mẹ"));
+        app.input = "chiều nay con về".into();
+        send(&tx, list(&["Mẹ", "Team"]));
+        app.handle_events();
+        assert_eq!(app.input, "chiều nay con về", "typed while loading: kept");
+        app.select_index(1);
+        assert!(app.input.is_empty(), "the draft for Mẹ stays with Mẹ");
+        app.input = "ok".into();
+        app.select_index(0);
+        assert_eq!(app.input, "chiều nay con về");
+        assert_eq!(app.cursor_byte, app.input.len());
+        app.input.clear();
+        app.select_index(1);
+        assert_eq!(app.input, "ok");
+        app.select_index(0);
+        assert!(app.input.is_empty(), "an emptied draft is forgotten");
+        app.input = "chiều nay con về".into();
+        app.filter = "zzz".into();
+        app.select_index(0);
+        assert!(app.current_room.is_none() && app.input.is_empty());
+        app.filter.clear();
+        app.select_index(0);
+        assert_eq!(
+            app.input, "chiều nay con về",
+            "back after a search that found nothing"
+        );
 
         let (mut app, tx) = make(None);
         send(&tx, list(&["Khoá Lan", "Mẹ"]));
