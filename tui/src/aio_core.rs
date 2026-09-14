@@ -243,6 +243,11 @@ pub enum Command {
         conversation: ConversationId,
         message: MessageId,
     },
+    /// Read on the server up to this time; nothing comes back.
+    MarkRead {
+        conversation: ConversationId,
+        up_to_ms: i64,
+    },
 }
 
 /// What changed, so the UI redraws only that.

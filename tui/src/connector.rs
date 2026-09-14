@@ -221,6 +221,10 @@ pub enum WireCommand {
         conversation: String,
         message: String,
     },
+    MarkRead {
+        conversation: String,
+        up_to_ms: i64,
+    },
     Shutdown,
 }
 
@@ -429,6 +433,13 @@ pub fn command_to_wire(cmd: Command) -> WireCommand {
         } => WireCommand::Unsend {
             conversation: conversation.0,
             message: message.0,
+        },
+        Command::MarkRead {
+            conversation,
+            up_to_ms,
+        } => WireCommand::MarkRead {
+            conversation: conversation.0,
+            up_to_ms,
         },
     }
 }

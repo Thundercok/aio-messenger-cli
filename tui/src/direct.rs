@@ -2,6 +2,7 @@
 //! iamb token involved. The TUI reads `AppEvent`s from here and projects the core's state
 //! into its view; it never waits on the network.
 
+use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io;
 use std::os::unix::fs::OpenOptionsExt;
@@ -104,6 +105,9 @@ pub struct Direct {
     last_status: Option<ConnectionStatus>,
     /// The connection was down since the last `Connected`: cached chats may have gaps.
     was_down: bool,
+    /// Newest time each chat was marked read on the server up to.
+    read_marks: HashMap<ConversationId, i64>,
+    read_receipts: bool,
 }
 
 /// `$AIO_CONNECTOR_LOG`, else `$XDG_STATE_HOME/aio/messenger-connector.log`, else
@@ -170,7 +174,42 @@ impl Direct {
             restart_at: None,
             last_status: None,
             was_down: false,
+            read_marks: HashMap::new(),
+            read_receipts: std::env::var("AIO_READ_RECEIPTS").map_or(true, |v| v != "0"),
         }
+    }
+
+    /// Marks the shown chat read on the server up to its newest message, once per newer
+    /// message. `AIO_READ_RECEIPTS=0` turns it off; so does a connector that cannot.
+    pub fn mark_read(&mut self, id: &ConversationId) {
+        if !self.read_receipts {
+            return;
+        }
+        if !self
+            .store
+            .conversation(id)
+            .is_some_and(|c| c.capabilities.open_marks_read)
+        {
+            return;
+        }
+        let Some(newest) = self
+            .store
+            .messages(id)
+            .iter()
+            .filter(|m| !m.id.0.starts_with("local:"))
+            .map(|m| m.timestamp_ms)
+            .max()
+        else {
+            return;
+        };
+        if self.read_marks.get(id).is_some_and(|&t| t >= newest) {
+            return;
+        }
+        self.read_marks.insert(id.clone(), newest);
+        let _ = self.send(Command::MarkRead {
+            conversation: id.clone(),
+            up_to_ms: newest,
+        });
     }
 
     /// Wait before restart number `n` (0-based): 1 s, 4 s, 16 s.
