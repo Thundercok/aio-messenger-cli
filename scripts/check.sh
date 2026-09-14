@@ -25,6 +25,12 @@ if command -v zsh >/dev/null 2>&1; then
   zsh -n "$ROOT/aio-messenger"
   # --help works on a fresh machine: no setup, no build.
   HOME=$(mktemp -d) zsh "$ROOT/aio-messenger" --help | grep -q '^usage:'
+  # doctor reaches its verdict with no session and an empty log (builds the release connector).
+  tmp=$(mktemp -d)
+  : >"$tmp/connector.log"
+  AIO_MESSENGER_SESSION="$tmp/session.json" AIO_CONNECTOR_LOG="$tmp/connector.log" \
+    zsh "$ROOT/aio-messenger" --direct doctor 2>/dev/null | grep -q '^result:    not signed in yet'
+  rm -rf "$tmp"
 else
   echo "skipped: zsh not found"
 fi
