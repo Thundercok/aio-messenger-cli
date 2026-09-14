@@ -20,6 +20,7 @@ encoder generated.
 | `load_conversations` | | `conversations` |
 | `load_history` | `conversation`, `before_ms` (optional, exclusive), `limit` | `history` |
 | `send` | `conversation`, `local` (AIO's id for the pending message), `content` | `send_confirmed` or `send_failed`, same `local` |
+| `load_more_conversations` | | `conversation_updated` for each older conversation found |
 | `shutdown` | | the connector emits `status disconnected` and exits 0 |
 
 AIO closes stdin and kills the process 2 s after `shutdown` if it has not exited.
@@ -36,6 +37,7 @@ AIO closes stdin and kills the process 2 s after `shutdown` if it has not exited
 | `received` | `message`: live, including the echo of our own send |
 | `send_confirmed` | `conversation`, `local`, `id` (server id), `ts_ms` |
 | `send_failed` | `conversation`, `local`, `error` |
+| `reaction` | `conversation`, `message`, `actor`, `emoji`: replaces that actor's earlier reaction |
 
 A conversation is `id`, `title` (optional; a 1:1 chat without one is named after its peer),
 `participants` (`id`, optional `name`), `last_activity_ms`, `unread` (optional: when absent AIO
@@ -49,6 +51,10 @@ keeps its own count), `is_group`, `e2ee` and `capabilities`:
 | `full_history` | `load_history` returns real pages. |
 | `open_marks_read` | Opening the conversation may mark it read on the server. |
 
+A message is `id`, `conversation`, `sender`, `from_me`, `ts_ms`, `content`, and optionally
+`reply_to` (the id it answers) and `edited` (true when `content` is a later version: AIO
+replaces the message with the same `id` instead of adding one).
+
 Message `content` is tagged by `type`: `text` (`text`), `image`/`file`/`video`/`audio`
 (`name`, `mime`, optional `size`, `remote_ref`, `path`) or `unsupported` (`kind`, such as
 `share` or `poll`).
@@ -60,3 +66,8 @@ Message `content` is tagged by `type`: `text` (`text`), `image`/`file`/`video`/`
 - `auth_expired` means only a person can fix it (sign in again). The connector then stops
   trying and waits for `shutdown`.
 - Nothing on this channel carries cookies, tokens or passwords.
+- Additions within version 1 are optional fields and new events or commands. AIO skips an
+  event it does not know instead of treating the connector as broken.
+- If the connector process exits, AIO marks pending sends failed (`/retry` sends them
+  again), starts it again after 1 s, 4 s and 16 s, then waits for `/reconnect`. It does not
+  restart after `auth_expired` or `failed`.

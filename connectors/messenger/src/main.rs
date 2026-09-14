@@ -19,6 +19,8 @@ commands:
   run               speak the AIO connector protocol on stdin/stdout (AIO starts this)
   login [--replace] open Chrome, sign in by hand, save the session
   check             report whether the saved session is signed in
+  logout            delete the saved session (Meta keeps the login listed until you
+                    log it out in its own settings)
   path              print where the session is kept
 
 The session file defaults to $AIO_MESSENGER_SESSION, else
@@ -67,6 +69,24 @@ async fn real_main() -> i32 {
             }
         },
         Some("check") => check(&path).await,
+        Some("logout") => match session::forget(&path) {
+            Ok(true) => {
+                println!(
+                    "removed {}; Meta still lists this login until you log it out in its own \
+                     security settings (the list of devices you're logged in on)",
+                    path.display()
+                );
+                0
+            }
+            Ok(false) => {
+                println!("no saved session at {}", path.display());
+                0
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        },
         Some("path") => {
             println!("{}", path.display());
             0

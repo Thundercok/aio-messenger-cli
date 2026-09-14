@@ -119,6 +119,16 @@ pub fn save_login(path: &Path, jar: &Jar, replace: bool) -> Result<String, Sessi
     Ok(account)
 }
 
+/// Deletes the saved session. Meta still counts that browser login as active until it is
+/// logged out in Facebook's or Messenger's own settings. `Ok(false)`: nothing was saved.
+pub fn forget(path: &Path) -> Result<bool, SessionError> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(SessionError::Unreadable(e.kind().to_string())),
+    }
+}
+
 /// Saves cookies Meta rotated during a connection, only over the same account.
 pub fn save_rotation(session: &Session) -> Result<(), SessionError> {
     let on_disk = fs::read_to_string(&session.path)
@@ -242,6 +252,17 @@ mod tests {
         s.jar = jar("100", "again");
         assert!(save_rotation(&s).is_err());
         assert_eq!(load(&path).unwrap().account, "200");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn forget_removes_the_file_once() {
+        let dir = tempdir("forget");
+        let path = dir.join("s.json");
+        save_login(&path, &jar("100", "x"), false).unwrap();
+        assert!(forget(&path).unwrap());
+        assert!(!path.exists());
+        assert!(!forget(&path).unwrap());
         fs::remove_dir_all(dir).unwrap();
     }
 }
