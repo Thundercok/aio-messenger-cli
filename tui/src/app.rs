@@ -1686,11 +1686,38 @@ fn direct_error_text(e: &AppError) -> String {
     match e {
         AppError::Protocol(why) => format!("Connector error: {why}"),
         AppError::ConnectorExited => match direct::log_path() {
-            Some(p) => format!("Messenger connector stopped; its log is {}", p.display()),
+            Some(p) => match log_tail(&p).as_deref().and_then(last_log_line) {
+                Some(why) => format!("Messenger connector stopped: {why} (log: {})", p.display()),
+                None => format!("Messenger connector stopped; its log is {}", p.display()),
+            },
             None => "Messenger connector stopped".into(),
         },
         AppError::Core(why) => format!("Error: {why}"),
     }
+}
+
+/// The end of the connector's log: enough for its last line, without reading a large file.
+fn log_tail(path: &std::path::Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(4096))).ok()?;
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf).ok()?;
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// The connector's last words, so a stop says why without opening the log.
+fn last_log_line(text: &str) -> Option<String> {
+    let line = text.lines().map(str::trim).rfind(|l| !l.is_empty())?;
+    let line = line
+        .strip_prefix("aio-messenger-connector: ")
+        .unwrap_or(line);
+    let mut out: String = line.chars().take(120).collect();
+    if line.chars().count() > 120 {
+        out.push('…');
+    }
+    Some(out)
 }
 
 /// Image links among `events` with no thumbnail yet and none being fetched; each one
@@ -2088,6 +2115,21 @@ done
             "{got}"
         );
         let _ = std::fs::remove_file(&log);
+    }
+
+    #[test]
+    fn a_stopped_connector_is_explained_by_its_last_log_line() {
+        assert_eq!(
+            last_log_line("starting\nlogin failed: no session\n\n").as_deref(),
+            Some("login failed: no session")
+        );
+        assert_eq!(last_log_line("\n  \n"), None);
+        assert_eq!(
+            last_log_line("aio-messenger-connector: signed out by Messenger\n").as_deref(),
+            Some("signed out by Messenger")
+        );
+        let long = "x".repeat(200);
+        assert_eq!(last_log_line(&long).unwrap().chars().count(), 121);
     }
 
     #[cfg(unix)]

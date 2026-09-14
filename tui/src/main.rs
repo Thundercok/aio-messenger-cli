@@ -23,7 +23,15 @@ use work_client::{
     usage_text, SecretString, SessionContext, DEFAULT_USER_ID,
 };
 
-fn main() -> io::Result<()> {
+fn main() {
+    // Display, not the Debug form `?` on main would print (`Custom { kind: NotFound, … }`).
+    if let Err(e) = run() {
+        eprintln!("messenger-tui: {e}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> io::Result<()> {
     let env_hs = env::var("AIO_HOMESERVER").ok();
     let env_user = env::var("AIO_USER").ok();
     let env_work = env::var("AIO_WORK_CLIENT").ok();
