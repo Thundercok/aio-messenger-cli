@@ -99,6 +99,10 @@ pub struct WireMessage {
     pub from_me: bool,
     pub ts_ms: i64,
     pub content: WireContent,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub edited: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
@@ -154,7 +158,27 @@ pub enum WireEvent {
         local: u64,
         error: String,
     },
+    Reaction {
+        conversation: String,
+        message: String,
+        actor: String,
+        emoji: String,
+    },
 }
+
+/// Event names this host understands. A newer connector may send others; those are
+/// skipped instead of being treated as a broken connector.
+const KNOWN_EVENTS: &[&str] = &[
+    "hello",
+    "status",
+    "conversations",
+    "conversation_updated",
+    "history",
+    "received",
+    "send_confirmed",
+    "send_failed",
+    "reaction",
+];
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
@@ -171,6 +195,7 @@ pub enum WireCommand {
         local: u64,
         content: WireContent,
     },
+    LoadMoreConversations,
     Shutdown,
 }
 
@@ -245,6 +270,13 @@ pub fn content_to_wire(c: MessageContent) -> WireContent {
     }
 }
 
+/// A name for a chat that has neither a title nor known members: a raw thread id means
+/// nothing to a reader, its tail is enough to tell two such chats apart.
+fn untitled(id: &str) -> String {
+    let tail: String = id.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
+    format!("Chat …{tail}")
+}
+
 pub fn conversation_from_wire(c: WireConversation, account: &AccountId, platform: Platform) -> Conversation {
     let participants: Vec<Participant> = c.participants.into_iter().map(participant).collect();
     // A one-to-one chat often has no title of its own; the other person names it.
@@ -255,7 +287,7 @@ pub fn conversation_from_wire(c: WireConversation, account: &AccountId, platform
             let names: Vec<&str> = participants.iter().map(|p| p.display_name.as_str()).collect();
             (!names.is_empty()).then(|| names.join(", "))
         })
-        .unwrap_or_else(|| c.id.clone());
+        .unwrap_or_else(|| untitled(&c.id));
     Conversation {
         id: ConversationId(c.id),
         account_id: account.clone(),
@@ -285,6 +317,9 @@ pub fn message_from_wire(m: WireMessage) -> Message {
         timestamp_ms: m.ts_ms,
         content: content_from_wire(m.content),
         delivery: Delivery::Sent,
+        reply_to: m.reply_to.map(MessageId),
+        edited: m.edited,
+        reactions: Vec::new(),
     }
 }
 
@@ -322,12 +357,15 @@ pub fn command_to_wire(cmd: Command) -> WireCommand {
             local: local.0,
             content: content_to_wire(content),
         },
+        Command::LoadMoreConversations { .. } => WireCommand::LoadMoreConversations,
     }
 }
 
 // ---- host ----------------------------------------------------------------------------
 
 /// What the host reports besides connector events.
+// One event at a time crosses a channel; boxing the common case buys nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum HostEvent {
     Hello {
@@ -338,6 +376,8 @@ pub enum HostEvent {
     Event(ConnectorEvent),
     /// A line that was not valid protocol. Its content is not kept: it may hold messages.
     ProtocolError { line_len: usize, error: String },
+    /// An event from a newer protocol revision that this host does not know.
+    Ignored { event: String },
     Exited { code: Option<i32> },
 }
 
@@ -353,6 +393,13 @@ impl Decoder {
         let v = raw.get("v").and_then(|v| v.as_u64()).unwrap_or(0);
         if v != u64::from(PROTOCOL_VERSION) {
             return Err(format!("protocol version {v}, expected {PROTOCOL_VERSION}"));
+        }
+        if let Some(name) = raw.get("event").and_then(|e| e.as_str()) {
+            if !KNOWN_EVENTS.contains(&name) {
+                return Ok(HostEvent::Ignored {
+                    event: name.chars().take(40).collect(),
+                });
+            }
         }
         let ev: WireEvent = serde_json::from_value(raw).map_err(|e| e.to_string())?;
         if let WireEvent::Hello {
@@ -428,6 +475,17 @@ impl Decoder {
                 conversation: ConversationId(conversation),
                 local: LocalId(local),
                 error,
+            },
+            WireEvent::Reaction {
+                conversation,
+                message,
+                actor,
+                emoji,
+            } => ConnectorEvent::Reaction {
+                conversation: ConversationId(conversation),
+                message: MessageId(message),
+                actor,
+                emoji,
             },
         };
         Ok(HostEvent::Event(ev))
@@ -570,6 +628,19 @@ mod tests {
         assert!(matches!(&events[6], HostEvent::Event(ConnectorEvent::SendConfirmed { local: LocalId(7), .. })));
         assert!(matches!(&events[8], HostEvent::Event(ConnectorEvent::Status { status: ConnectionStatus::Reconnecting { attempt: 2 }, .. })));
         assert!(matches!(&events[9], HostEvent::Event(ConnectorEvent::Status { status: ConnectionStatus::AuthExpired, .. })));
+        let HostEvent::Event(ConnectorEvent::Received(edited)) = &events[events.len() - 2] else {
+            panic!("{:?}", events[events.len() - 2]);
+        };
+        assert!(edited.edited && edited.reply_to.as_ref().is_some_and(|r| r.0 == "mid.0"));
+        assert!(matches!(events.last(), Some(HostEvent::Event(ConnectorEvent::Reaction { emoji, .. })) if emoji == "❤"));
+    }
+
+    #[test]
+    fn events_from_a_newer_connector_are_skipped_not_fatal() {
+        let ev = decoded(&[HELLO, r#"{"v":1,"event":"typing","conversation":"c"}"#]);
+        assert!(matches!(&ev[1], HostEvent::Ignored { event } if event == "typing"), "{:?}", ev[1]);
+        let bad = decoded(&[HELLO, r#"{"v":1,"event":"received"}"#]);
+        assert!(matches!(&bad[1], HostEvent::ProtocolError { .. }));
     }
     use crate::aio_core::{Store, metric};
     use std::sync::mpsc;
@@ -667,6 +738,9 @@ mod tests {
         for (i, e) in evs.iter().enumerate() {
             if i == 1 {
                 assert!(matches!(e, HostEvent::Hello { .. }));
+            } else if i == 4 {
+                // An event this host does not know is skipped, not fatal.
+                assert!(matches!(e, HostEvent::Ignored { event } if event == "warp"), "{e:?}");
             } else {
                 let HostEvent::ProtocolError { error, .. } = e else { panic!("{e:?}") };
                 assert!(!error.contains("secret-ish"));

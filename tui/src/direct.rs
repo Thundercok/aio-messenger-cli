@@ -7,12 +7,12 @@ use std::io;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::mpsc::{self, Receiver};
-use std::time::Instant;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
 
 use crate::aio_core::{
-    Account, AccountId, Command, ConnectionStatus, ConnectorEvent, ConversationId, Delivery,
-    Message, MessageContent, Participant, Store,
+    Account, AccountId, Change, Command, ConnectionStatus, ConnectorEvent, ConversationId,
+    Delivery, Message, MessageContent, Participant, Store,
 };
 use crate::connector::{ConnectorHost, HostEvent, Timed};
 use crate::matrix::MsgEvent;
@@ -22,6 +22,12 @@ use crate::matrix::MsgEvent;
 pub const ME: &str = "direct:me";
 pub const HISTORY_CACHE: usize = 24;
 pub const HISTORY_PAGE: usize = 50;
+/// Restarts of a connector that stopped by itself, before giving up until `/reconnect`.
+pub const MAX_RESTARTS: u32 = 3;
+/// Rotate the connector log past this size (one old copy is kept).
+const LOG_MAX_BYTES: u64 = 5 * 1024 * 1024;
+/// Largest attachment `/s` and `/o` download.
+const MEDIA_MAX_BYTES: u64 = 200 * 1024 * 1024;
 
 pub mod metric {
     /// TUI start to the first conversation list from the connector.
@@ -57,6 +63,10 @@ pub enum AppEvent {
     /// New messages in a conversation: live, history, or a send that settled.
     MessageReceived(ConversationId),
     MessageSent(SendResult),
+    /// A new message from someone else arrived live (not history, not an edit).
+    Incoming(ConversationId),
+    /// The connector stopped and will be started again after this long.
+    Restarting(Duration),
     Error(AppError),
 }
 
@@ -71,6 +81,13 @@ pub struct Direct {
     switching: Option<(ConversationId, Instant, bool)>,
     /// When each live message not yet in the view model was read from the connector.
     live_unshown: Vec<Instant>,
+    /// How to start the connector again, and the channel its events come back on.
+    spawn: Option<(String, Vec<String>, Sender<Timed>)>,
+    restarts: u32,
+    restart_at: Option<Instant>,
+    last_status: Option<ConnectionStatus>,
+    /// The connection was down since the last `Connected`: cached chats may have gaps.
+    was_down: bool,
 }
 
 /// `$AIO_CONNECTOR_LOG`, else `$XDG_STATE_HOME/aio/messenger-connector.log`, else
@@ -85,6 +102,16 @@ pub fn log_path() -> Option<PathBuf> {
     Some(base.join("aio/messenger-connector.log"))
 }
 
+/// Keeps one previous log (`<name>.1`) once the log passes `max` bytes.
+pub fn rotate_log(path: &std::path::Path, max: u64) {
+    let big = std::fs::metadata(path).is_ok_and(|m| m.len() > max);
+    if big {
+        let mut old = path.as_os_str().to_owned();
+        old.push(".1");
+        let _ = std::fs::rename(path, PathBuf::from(old));
+    }
+}
+
 fn log_sink() -> Stdio {
     let Some(path) = log_path() else {
         return Stdio::null();
@@ -92,6 +119,7 @@ fn log_sink() -> Stdio {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
+    rotate_log(&path, LOG_MAX_BYTES);
     OpenOptions::new()
         .create(true)
         .append(true)
@@ -105,8 +133,10 @@ impl Direct {
     /// Starts the connector. `program` and `args` must not carry secrets.
     pub fn start(program: &str, args: &[String]) -> io::Result<Self> {
         let (tx, rx) = mpsc::channel();
-        let host = ConnectorHost::spawn(program, args, log_sink(), tx)?;
-        Ok(Self::with(Some(host), rx))
+        let host = ConnectorHost::spawn(program, args, log_sink(), tx.clone())?;
+        let mut d = Self::with(Some(host), rx);
+        d.spawn = Some((program.to_owned(), args.to_vec(), tx));
+        Ok(d)
     }
 
     pub fn with(host: Option<ConnectorHost>, rx: Receiver<Timed>) -> Self {
@@ -119,7 +149,72 @@ impl Direct {
             first_list_seen: false,
             switching: None,
             live_unshown: Vec::new(),
+            spawn: None,
+            restarts: 0,
+            restart_at: None,
+            last_status: None,
+            was_down: false,
         }
+    }
+
+    /// Wait before restart number `n` (0-based): 1 s, 4 s, 16 s.
+    pub fn restart_delay(n: u32) -> Duration {
+        Duration::from_secs(4u64.saturating_pow(n.min(4)))
+    }
+
+    /// A stopped connector is started again unless it stopped because the sign-in is gone
+    /// or it gave up for good: restarting would fail the same way.
+    fn may_restart(&self) -> bool {
+        self.host.is_none()
+            && self.restarts < MAX_RESTARTS
+            && !matches!(
+                self.last_status,
+                Some(ConnectionStatus::AuthExpired | ConnectionStatus::Failed(_))
+            )
+    }
+
+    fn restart(&mut self, now: Instant, out: &mut Vec<(Instant, AppEvent)>) {
+        self.restart_at = None;
+        let Some((program, args, tx)) = self.spawn.clone() else {
+            return;
+        };
+        self.restarts += 1;
+        self.was_down = true;
+        match ConnectorHost::spawn(&program, &args, log_sink(), tx) {
+            Ok(host) => {
+                self.host = Some(host);
+                self.last_status = None;
+                out.push((now, AppEvent::ConnectionChanged(ConnectionStatus::Connecting)));
+            }
+            Err(e) => {
+                out.push((now, AppEvent::Error(AppError::Core(format!("restart failed: {e}")))));
+                self.schedule_restart(now, out);
+            }
+        }
+    }
+
+    fn schedule_restart(&mut self, now: Instant, out: &mut Vec<(Instant, AppEvent)>) {
+        if self.spawn.is_some() && self.may_restart() {
+            let wait = Self::restart_delay(self.restarts);
+            self.restart_at = Some(now + wait);
+            out.push((now, AppEvent::Restarting(wait)));
+        }
+    }
+
+    /// `/reconnect`: starts a stopped connector now and resets the restart budget. A
+    /// running connector reconnects to Messenger by itself, so it is left alone.
+    pub fn reconnect(&mut self) -> Result<Vec<(Instant, AppEvent)>, String> {
+        if self.host.is_some() {
+            return Err("the connector is running and reconnects by itself".into());
+        }
+        if self.spawn.is_none() {
+            return Err("nothing to restart".into());
+        }
+        self.restarts = 0;
+        self.last_status = None;
+        let mut out = Vec::new();
+        self.restart(Instant::now(), &mut out);
+        Ok(out)
     }
 
     fn send(&mut self, cmd: Command) -> Option<AppEvent> {
@@ -132,6 +227,9 @@ impl Direct {
     /// Applies everything the connector has sent so far. Never blocks.
     pub fn poll(&mut self) -> Vec<(Instant, AppEvent)> {
         let mut out = Vec::new();
+        if self.restart_at.is_some_and(|t| Instant::now() >= t) {
+            self.restart(Instant::now(), &mut out);
+        }
         while let Ok((at, ev)) = self.rx.try_recv() {
             self.handle(at, ev, &mut out);
         }
@@ -160,9 +258,23 @@ impl Direct {
                 out.push((at, AppEvent::ConnectionChanged(ConnectionStatus::Connecting)));
             }
             HostEvent::Event(ev) => {
+                let mut refresh = None;
                 let app = match &ev {
                     ConnectorEvent::Status { status, .. } => {
+                        match status {
+                            ConnectionStatus::Reconnecting { .. }
+                            | ConnectionStatus::Disconnected => self.was_down = true,
+                            ConnectionStatus::Connected if self.was_down => {
+                                self.was_down = false;
+                                refresh = Some(());
+                            }
+                            _ => {}
+                        }
+                        self.last_status = Some(status.clone());
                         AppEvent::ConnectionChanged(status.clone())
+                    }
+                    ConnectorEvent::Reaction { conversation, .. } => {
+                        AppEvent::MessageReceived(conversation.clone())
                     }
                     ConnectorEvent::Conversations { .. } => AppEvent::ConversationsLoaded,
                     ConnectorEvent::ConversationUpdated(c) => {
@@ -193,7 +305,25 @@ impl Direct {
                     }),
                 };
                 let is_list = matches!(ev, ConnectorEvent::Conversations { .. });
-                self.store.apply(ev, at);
+                let incoming = match &ev {
+                    ConnectorEvent::Received(m) if !m.from_me && !m.edited => {
+                        Some(m.conversation_id.clone())
+                    }
+                    _ => None,
+                };
+                let changes = self.store.apply(ev, at);
+                if let Some(c) = incoming.filter(|_| !changes.is_empty()) {
+                    out.push((at, AppEvent::Incoming(c)));
+                }
+                if refresh.is_some() {
+                    // Messages sent while the connection was down are not replayed: ask
+                    // for the open chat's newest page again; others refresh when opened.
+                    if let Some(cmd) = self.store.reconnected(at) {
+                        if let Some(e) = self.send(cmd) {
+                            out.push((at, e));
+                        }
+                    }
+                }
                 if is_list && !self.first_list_seen {
                     self.first_list_seen = true;
                     self.store
@@ -202,6 +332,7 @@ impl Direct {
                 }
                 out.push((at, app));
             }
+            HostEvent::Ignored { .. } => {}
             HostEvent::ProtocolError { line_len, error } => out.push((
                 at,
                 AppEvent::Error(AppError::Protocol(format!(
@@ -210,7 +341,14 @@ impl Direct {
             )),
             HostEvent::Exited { .. } => {
                 self.host = None;
+                self.was_down = true;
+                for c in self.store.connector_lost("the connector stopped before Messenger confirmed it; /retry sends it again") {
+                    if let Change::Messages(id) = c {
+                        out.push((at, AppEvent::MessageReceived(id)));
+                    }
+                }
                 out.push((at, AppEvent::Error(AppError::ConnectorExited)));
+                self.schedule_restart(at, out);
             }
         }
     }
@@ -259,20 +397,68 @@ impl Direct {
         }
     }
 
+    /// `/retry`: sends the newest failed message in `id` again.
+    pub fn retry(&mut self, id: &ConversationId) -> Result<(), String> {
+        match self.store.take_last_failed(id) {
+            Some(MessageContent::Text(t)) => self.send_text(id, t),
+            Some(_) => Err("only text can be sent again".into()),
+            None => Err("no failed message in this chat".into()),
+        }
+    }
+
+    /// Asks for conversations older than the ones listed.
+    pub fn load_more_conversations(&mut self) -> Result<(), String> {
+        let account = self.account.clone().ok_or("not connected yet")?;
+        match self.send(Command::LoadMoreConversations { account }) {
+            None if self.host.is_some() => Ok(()),
+            _ => Err("the connector is not running".into()),
+        }
+    }
+
     /// Shows `text` as pending at once and hands it to the connector.
     pub fn send_text(&mut self, id: &ConversationId, text: String) -> Result<(), String> {
+        let text = text.trim().to_owned();
+        if text.is_empty() {
+            return Err("nothing to send".into());
+        }
         let me = Participant {
             id: ME.into(),
             display_name: "me".into(),
         };
         let now_ms = chrono::Utc::now().timestamp_millis();
+        let e2ee = self
+            .store
+            .conversation(id)
+            .is_some_and(|c| c.end_to_end_encrypted);
         let (cmd, _) = self
             .store
             .send(id, MessageContent::Text(text), me, now_ms, Instant::now())
             .map_err(|e| match e {
+                crate::aio_core::CoreError::NotSupported(_) if e2ee => {
+                    "end-to-end encrypted chats are read-only in direct mode for now; \
+                     reply from the Messenger app"
+                        .to_string()
+                }
                 crate::aio_core::CoreError::NotSupported(why) => why.to_string(),
                 e => format!("{e:?}"),
             })?;
+        let Command::Send { local, .. } = &cmd else {
+            unreachable!("send returns a send command");
+        };
+        let local = *local;
+        if self.host.is_none() {
+            // The message stays in the chat as failed; /retry sends it once the connector
+            // is back.
+            self.store.apply(
+                ConnectorEvent::SendFailed {
+                    conversation: id.clone(),
+                    local,
+                    error: "the connector is not running; /retry once it is back".into(),
+                },
+                Instant::now(),
+            );
+            return Err("the connector is not running".into());
+        }
         match self.send(cmd) {
             None => Ok(()),
             Some(_) => Err("the connector is not running".into()),
@@ -321,18 +507,51 @@ impl Direct {
     }
 }
 
-/// A core message as the existing renderer's row. Direct mode does not download media yet.
+/// A core message as the existing renderer's row. Media rows carry the attachment's https
+/// address as `url`, which `/o` and `/s` fetch.
 pub fn to_msg_event(m: &Message) -> MsgEvent {
-    // Media shows as a text row: the renderer's media rows offer /o and /s, which direct
-    // mode cannot serve yet.
-    let (msgtype, body) = match &m.content {
-        MessageContent::Text(t) => ("m.text", t.clone()),
-        MessageContent::Image(x) => ("m.text", format!("[image: {}, not loaded]", x.name)),
-        MessageContent::File(x) => ("m.text", format!("[file: {}, not loaded]", x.name)),
-        MessageContent::Video(x) => ("m.text", format!("[video: {}, not loaded]", x.name)),
-        MessageContent::Audio(x) => ("m.text", format!("[audio: {}, not loaded]", x.name)),
-        MessageContent::Unsupported(k) => ("m.notice", format!("[not shown here: {k}]")),
+    let media = |x: &crate::aio_core::Media| x.remote_ref.clone().filter(|u| allowed_media_url(u));
+    let (msgtype, body, url) = match &m.content {
+        MessageContent::Text(t) => ("m.text", t.clone(), None),
+        MessageContent::Image(x) => match media(x) {
+            Some(u) => ("m.image", x.name.clone(), Some(u)),
+            None => ("m.text", format!("[image: {}, no link]", x.name), None),
+        },
+        MessageContent::File(x) | MessageContent::Video(x) | MessageContent::Audio(x) => {
+            let kind = match &m.content {
+                MessageContent::Video(_) => "m.video",
+                MessageContent::Audio(_) => "m.audio",
+                _ => "m.file",
+            };
+            match media(x) {
+                Some(u) => (kind, x.name.clone(), Some(u)),
+                None => ("m.text", format!("[file: {}, no link]", x.name), None),
+            }
+        }
+        MessageContent::Unsupported(k) => ("m.notice", format!("[not shown here: {k}]"), None),
     };
+    let mut body = body;
+    if let Some(r) = &m.reply_to {
+        let short: String = r.0.chars().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect();
+        body = format!("↪ reply to …{short}\n{body}");
+    }
+    if m.edited {
+        body.push_str("  (edited)");
+    }
+    if !m.reactions.is_empty() {
+        let mut counts: Vec<(&str, usize)> = Vec::new();
+        for (_, e) in &m.reactions {
+            match counts.iter_mut().find(|(x, _)| *x == e.as_str()) {
+                Some((_, n)) => *n += 1,
+                None => counts.push((e.as_str(), 1)),
+            }
+        }
+        let shown: Vec<String> = counts
+            .into_iter()
+            .map(|(e, n)| if n > 1 { format!("{e}{n}") } else { e.to_owned() })
+            .collect();
+        body.push_str(&format!("  [{}]", shown.join(" ")));
+    }
     let body = match &m.delivery {
         Delivery::Pending(_) => format!("{body}  (sending…)"),
         Delivery::Failed(e) => format!("{body}  (not sent: {e})"),
@@ -347,8 +566,78 @@ pub fn to_msg_event(m: &Message) -> MsgEvent {
         ts_ms: m.timestamp_ms,
         msgtype: msgtype.into(),
         body,
-        url: None,
+        url,
     }
+}
+
+/// Only plain https addresses are opened or downloaded: an attachment address comes from
+/// the network and must not start a local program or reach a local file.
+pub fn allowed_media_url(u: &str) -> bool {
+    u.strip_prefix("https://")
+        .and_then(|rest| rest.split(['/', '?', '#']).next())
+        .is_some_and(|host| {
+            !host.is_empty()
+                && !host.contains('@')
+                && host
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))
+        })
+}
+
+/// A file name for a download that cannot leave `dir` or replace an existing file.
+pub fn media_file_name(dir: &std::path::Path, name: &str) -> PathBuf {
+    let clean: String = name
+        .chars()
+        .map(|c| if c == '/' || c == '\\' || c.is_control() { '_' } else { c })
+        .collect();
+    let clean = clean.trim_start_matches('.').trim();
+    let clean = if clean.is_empty() { "attachment" } else { clean };
+    let clean: String = clean.chars().take(120).collect();
+    let mut path = dir.join(&clean);
+    let mut n = 1;
+    while path.exists() {
+        let (stem, ext) = match clean.rsplit_once('.') {
+            Some((s, e)) if !s.is_empty() => (s.to_owned(), format!(".{e}")),
+            _ => (clean.clone(), String::new()),
+        };
+        path = dir.join(format!("{stem} ({n}){ext}"));
+        n += 1;
+    }
+    path
+}
+
+/// Downloads an attachment to `~/Downloads/messenger` and returns where it went. Runs on
+/// the caller's thread.
+pub fn fetch_media(url: &str, name: &str) -> Result<PathBuf, String> {
+    use std::io::Read;
+    if !allowed_media_url(url) {
+        return Err("not an https link".into());
+    }
+    let resp = ureq::get(url)
+        .timeout(Duration::from_secs(60))
+        .call()
+        .map_err(|e| match e {
+            ureq::Error::Status(code, _) => format!("download refused (HTTP {code}); the link may have expired"),
+            other => format!("download failed: {}", other.kind()),
+        })?;
+    let mut bytes = Vec::new();
+    resp.into_reader()
+        .take(MEDIA_MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("download failed: {e}"))?;
+    if bytes.len() as u64 > MEDIA_MAX_BYTES {
+        return Err("attachment larger than 200 MB".into());
+    }
+    let dir = crate::matrix::home_dir().join("Downloads/messenger");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir: {e}"))?;
+    let dest = media_file_name(&dir, name);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&dest)
+        .and_then(|mut f| io::Write::write_all(&mut f, &bytes))
+        .map_err(|e| format!("write: {e}"))?;
+    Ok(dest)
 }
 
 #[cfg(test)]
@@ -429,10 +718,14 @@ mod tests {
 
         // Sending is refused where the capability is missing, accepted (pending) elsewhere.
         assert!(d.send_text(&ConversationId("2".into()), "x".into()).is_err());
-        assert!(d.send_text(&ConversationId("1".into()), "hi".into()).is_ok());
-        let pending = &d.store.messages(&ConversationId("1".into()))[0];
-        assert!(to_msg_event(pending).body.ends_with("(sending…)"));
-        assert_eq!(to_msg_event(pending).sender, ME);
+        // No connector process here: the message stays visible as failed, not pending
+        // forever, and /retry can send it later.
+        let err = d.send_text(&ConversationId("1".into()), " hi ".into()).unwrap_err();
+        assert!(err.contains("not running"), "{err}");
+        let failed = &d.store.messages(&ConversationId("1".into()))[0];
+        assert!(to_msg_event(failed).body.starts_with("hi  (not sent:"), "{}", to_msg_event(failed).body);
+        assert_eq!(to_msg_event(failed).sender, ME);
+        assert!(d.send_text(&ConversationId("1".into()), "  ".into()).is_err(), "blank");
 
         tx.send((Instant::now(), HostEvent::Exited { code: None })).unwrap();
         assert_eq!(
@@ -473,6 +766,9 @@ mod tests {
                     timestamp_ms: 5,
                     content: MessageContent::Text("chào".into()),
                     delivery: Delivery::Sent,
+                    reply_to: None,
+                    edited: false,
+                    reactions: Vec::new(),
                 }],
                 reached_start: true,
             },
@@ -499,6 +795,9 @@ mod tests {
             timestamp_ms: 6,
             content: MessageContent::Text("ơi".into()),
             delivery: Delivery::Sent,
+            reply_to: None,
+            edited: false,
+            reactions: Vec::new(),
         };
         tx.send((
             Instant::now() - Duration::from_millis(3),
@@ -510,5 +809,177 @@ mod tests {
         assert!(d.metrics_report().contains("ui.incoming n=1"));
         d.projected();
         assert_eq!(d.store.metrics.summary(metric::INCOMING).unwrap().count, 1);
+    }
+
+    fn plain(id: &str) -> Message {
+        Message {
+            id: MessageId(id.into()),
+            conversation_id: ConversationId("1".into()),
+            sender: Participant {
+                id: "200".into(),
+                display_name: "Lan".into(),
+            },
+            from_me: false,
+            timestamp_ms: 1,
+            content: MessageContent::Text("hi".into()),
+            delivery: Delivery::Sent,
+            reply_to: None,
+            edited: false,
+            reactions: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn rows_show_media_links_replies_edits_and_reactions() {
+        let media = |u: Option<&str>| crate::aio_core::Media {
+            name: "a.jpg".into(),
+            mime: "image/jpeg".into(),
+            size: None,
+            remote_ref: u.map(str::to_owned),
+        };
+        let mut m = plain("m1");
+        m.content = MessageContent::Image(media(Some("https://scontent.xx.fbcdn.net/v/a.jpg?x=1")));
+        let r = to_msg_event(&m);
+        assert_eq!((r.msgtype.as_str(), r.body.as_str()), ("m.image", "a.jpg"));
+        assert!(r.url.is_some());
+        m.content = MessageContent::Image(media(Some("file:///etc/passwd")));
+        let r = to_msg_event(&m);
+        assert_eq!(r.msgtype, "m.text");
+        assert!(r.url.is_none() && r.body.contains("no link"));
+        m.content = MessageContent::File(media(Some("https://cdn.example/f")));
+        assert_eq!(to_msg_event(&m).msgtype, "m.file");
+
+        let mut m = plain("m2");
+        m.reply_to = Some(MessageId("mid.$abcdef123456".into()));
+        m.edited = true;
+        m.reactions = vec![("1".into(), "❤".into()), ("2".into(), "❤".into()), ("3".into(), "😆".into())];
+        let body = to_msg_event(&m).body;
+        assert_eq!(body, "↪ reply to …123456\nhi  (edited)  [❤2 😆]");
+    }
+
+    #[test]
+    fn only_plain_https_media_links_are_fetched() {
+        assert!(allowed_media_url("https://scontent.fsgn5-1.fna.fbcdn.net/v/t1/x.jpg?a=b"));
+        assert!(allowed_media_url("https://cdn.example:8443/x"));
+        for bad in [
+            "http://x/y",
+            "file:///etc/passwd",
+            "https://",
+            "https://user@evil/x",
+            "https://a b/x",
+            "javascript:alert(1)",
+            "https://x\n/y",
+        ] {
+            assert!(!allowed_media_url(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn downloads_stay_in_their_folder_and_never_overwrite() {
+        let dir = std::env::temp_dir().join(format!("aio-media-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(media_file_name(&dir, "../../x.png"), dir.join("_.._x.png"));
+        assert_eq!(media_file_name(&dir, ".hidden"), dir.join("hidden"));
+        assert_eq!(media_file_name(&dir, ""), dir.join("attachment"));
+        std::fs::write(dir.join("a.jpg"), b"1").unwrap();
+        assert_eq!(media_file_name(&dir, "a.jpg"), dir.join("a (1).jpg"));
+        std::fs::write(dir.join("a (1).jpg"), b"1").unwrap();
+        assert_eq!(media_file_name(&dir, "a.jpg"), dir.join("a (2).jpg"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_log_keeps_one_old_copy_past_its_size() {
+        let dir = std::env::temp_dir().join(format!("aio-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("c.log");
+        std::fs::write(&log, b"0123456789").unwrap();
+        rotate_log(&log, 100);
+        assert!(log.exists(), "small: kept");
+        rotate_log(&log, 5);
+        assert!(!log.exists());
+        assert_eq!(std::fs::read(dir.join("c.log.1")).unwrap(), b"0123456789");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_connector_that_stops_is_started_again_a_few_times() {
+        assert_eq!(
+            [0, 1, 2].map(Direct::restart_delay),
+            [Duration::from_secs(1), Duration::from_secs(4), Duration::from_secs(16)]
+        );
+        // A real child that exits at once.
+        let mut d = Direct::start("sh", &["-c".into(), "exit 0".into()]).unwrap();
+        let wait_for = |d: &mut Direct, want: &dyn Fn(&AppEvent) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                assert!(Instant::now() < deadline, "timed out");
+                if d.poll().iter().any(|(_, e)| want(e)) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        wait_for(&mut d, &|e| matches!(e, AppEvent::Restarting(w) if *w == Duration::from_secs(1)));
+        assert!(!d.running());
+        // Bring the restart forward instead of waiting a second.
+        d.restart_at = Some(Instant::now());
+        wait_for(&mut d, &|e| *e == AppEvent::ConnectionChanged(ConnectionStatus::Connecting));
+        wait_for(&mut d, &|e| matches!(e, AppEvent::Restarting(w) if *w == Duration::from_secs(4)));
+        assert_eq!(d.restarts, 1);
+        assert!(d.reconnect().is_ok(), "manual restart while stopped");
+        assert_eq!(d.restarts, 1, "budget reset, then one used");
+    }
+
+    #[test]
+    fn no_restart_once_the_sign_in_is_gone() {
+        let (tx, mut d) = feed();
+        d.spawn = Some(("sh".into(), vec!["-c".into(), "exit 0".into()], tx.clone()));
+        ev(
+            &tx,
+            ConnectorEvent::Status {
+                account: AccountId("100".into()),
+                status: ConnectionStatus::AuthExpired,
+            },
+        );
+        tx.send((Instant::now(), HostEvent::Exited { code: Some(0) })).unwrap();
+        let got = d.poll();
+        assert!(got.iter().any(|(_, e)| *e == AppEvent::Error(AppError::ConnectorExited)));
+        assert!(!got.iter().any(|(_, e)| matches!(e, AppEvent::Restarting(_))));
+        assert!(d.restart_at.is_none());
+    }
+
+    #[test]
+    fn new_messages_from_others_ask_for_attention_edits_do_not() {
+        let (tx, mut d) = feed();
+        d.handle(
+            Instant::now(),
+            HostEvent::Hello {
+                account: AccountId("100".into()),
+                platform: Platform::Messenger,
+                display_name: "Me".into(),
+            },
+            &mut Vec::new(),
+        );
+        ev(
+            &tx,
+            ConnectorEvent::Conversations {
+                account: AccountId("100".into()),
+                conversations: vec![conv("1", Capabilities::FULL)],
+            },
+        );
+        d.poll();
+        ev(&tx, ConnectorEvent::Received(plain("m1")));
+        let got: Vec<AppEvent> = d.poll().into_iter().map(|(_, e)| e).collect();
+        assert!(got.contains(&AppEvent::Incoming(ConversationId("1".into()))), "{got:?}");
+        ev(&tx, ConnectorEvent::Received(plain("m1")));
+        assert!(!d.poll().iter().any(|(_, e)| matches!(e, AppEvent::Incoming(_))), "duplicate");
+        let mut edit = plain("m1");
+        edit.edited = true;
+        edit.content = MessageContent::Text("hey".into());
+        ev(&tx, ConnectorEvent::Received(edit));
+        assert!(!d.poll().iter().any(|(_, e)| matches!(e, AppEvent::Incoming(_))), "edit");
     }
 }
