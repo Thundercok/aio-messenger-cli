@@ -1,0 +1,1174 @@
+use chrono::{Local, TimeZone};
+use crossterm::{
+    event::{
+        self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
+        KeyModifiers,
+    },
+    execute,
+    terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
+};
+use ratatui::{
+    backend::CrosstermBackend,
+    layout::{Alignment, Constraint, Direction, Layout, Rect},
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{
+        Block, BorderType, Borders, List, ListItem, Padding, Paragraph, Scrollbar,
+        ScrollbarOrientation, ScrollbarState, Wrap,
+    },
+    Frame, Terminal, TerminalOptions, Viewport,
+};
+use std::{collections::HashMap, io, time::Duration};
+
+use crate::{
+    app::{App, CommandAction, Focus, UiExit},
+    matrix::{format_rel_time, sender_color, sender_label, MsgEvent},
+    platform::{BridgeHealth, PlatformFilter},
+    work_client::SessionContext,
+};
+
+fn border_style(active: bool) -> Style {
+    if active {
+        Style::default().fg(Color::Cyan)
+    } else {
+        Style::default().fg(Color::DarkGray)
+    }
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let count = s.chars().count();
+    if count <= max_chars {
+        return s.to_string();
+    }
+    if max_chars <= 1 {
+        return "…".to_string();
+    }
+    let mut out: String = s.chars().take(max_chars - 1).collect();
+    out.push('…');
+    out
+}
+
+/// Apply common readline editing keys to `app.input`. Returns true if handled.
+fn handle_readline_key(app: &mut App, key: &KeyEvent) -> bool {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    match key.code {
+        KeyCode::Char('a') if ctrl => {
+            app.move_cursor_home();
+            true
+        }
+        KeyCode::Char('e') if ctrl => {
+            app.move_cursor_end();
+            true
+        }
+        KeyCode::Char('w') if ctrl => {
+            app.delete_word_back();
+            true
+        }
+        KeyCode::Char('k') if ctrl => {
+            app.kill_to_end();
+            true
+        }
+        KeyCode::Home => {
+            app.move_cursor_home();
+            true
+        }
+        KeyCode::Delete => {
+            app.delete_forward();
+            true
+        }
+        _ => false,
+    }
+}
+
+fn build_message_lines(
+    events: &[MsgEvent],
+    thumbs: &HashMap<String, Vec<Line<'static>>>,
+    member_names: &HashMap<String, String>,
+    session: &SessionContext,
+) -> Vec<Line<'static>> {
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut last_day = String::new();
+    let mut last_sender = String::new();
+    let mut last_ts_ms: i64 = 0;
+
+    for ev in events {
+        let dt = Local
+            .timestamp_millis_opt(ev.ts_ms)
+            .single()
+            .unwrap_or_else(Local::now);
+        let day = dt.format("%a %d %b").to_string();
+        let mut new_section = false;
+        if day != last_day {
+            if !lines.is_empty() || !last_day.is_empty() {
+                lines.push(Line::default());
+            }
+            lines.push(
+                Line::from(Span::styled(
+                    format!("── {day} ──"),
+                    Style::default().fg(Color::DarkGray),
+                ))
+                .alignment(Alignment::Center),
+            );
+            last_day = day;
+            last_sender.clear();
+            new_section = true;
+        }
+
+        let grouped = !last_sender.is_empty()
+            && ev.sender == last_sender
+            && (ev.ts_ms - last_ts_ms).abs() < 5 * 60 * 1000;
+
+        if !grouped {
+            if !lines.is_empty() && !new_section {
+                lines.push(Line::default());
+            }
+            let hm = dt.format("%H:%M").to_string();
+            let who = sender_label(&ev.sender, session, member_names);
+            let color = sender_color(&ev.sender, session);
+            lines.push(Line::from(vec![
+                Span::styled(who, Style::default().fg(color).add_modifier(Modifier::BOLD)),
+                Span::styled(format!("  {hm}"), Style::default().fg(Color::DarkGray)),
+            ]));
+        }
+
+        last_sender = ev.sender.clone();
+        last_ts_ms = ev.ts_ms;
+
+        match ev.msgtype.as_str() {
+            "m.image" => {
+                if let Some(thumb) = ev.url.as_ref().and_then(|u| thumbs.get(u)) {
+                    lines.extend(thumb.iter().cloned());
+                }
+                let hint = if session.allow_media_download() {
+                    "(/o open · /s save)"
+                } else {
+                    "(zero-disk: view/save disabled)"
+                };
+                lines.push(Line::from(vec![
+                    Span::raw("  "),
+                    Span::styled(
+                        format!("🖼  {}  {hint}", ev.body),
+                        Style::default().fg(Color::Yellow).add_modifier(Modifier::ITALIC),
+                    ),
+                ]));
+            }
+            "m.file" | "m.video" | "m.audio" => {
+                let hint = if session.allow_media_download() {
+                    "(/s save)"
+                } else {
+                    "(zero-disk: save disabled)"
+                };
+                lines.push(Line::from(vec![
+                    Span::raw("  "),
+                    Span::styled(
+                        format!("📎 {}  {hint}", ev.body),
+                        Style::default().fg(Color::Yellow).add_modifier(Modifier::ITALIC),
+                    ),
+                ]));
+            }
+            _ => {
+                if ev.body.is_empty() {
+                    lines.push(Line::from(Span::raw("  ")));
+                } else {
+                    for part in ev.body.lines() {
+                        lines.push(Line::from(vec![
+                            Span::raw("  "),
+                            Span::raw(part.to_string()),
+                        ]));
+                    }
+                }
+            }
+        }
+    }
+    lines
+}
+
+fn draw_inline_header(f: &mut Frame, app: &App, area: Rect) {
+    let total_unread: usize = app.unread.values().sum();
+    let unread_badge = if total_unread > 0 {
+        format!(" ● {total_unread}")
+    } else {
+        String::new()
+    };
+    let scroll_badge = if app.scroll_from_bottom > 0 { " ↑" } else { "" };
+    let filter_tag = if app.platform_filter == PlatformFilter::All {
+        String::new()
+    } else {
+        format!(" [{}]", app.platform_filter.label())
+    };
+
+    let health_w = if app.session.work_client {
+        6 // "[WORK]"
+    } else {
+        BridgeHealth::dot_width()
+    };
+    let right_w = 1
+        + filter_tag.chars().count()
+        + if filter_tag.is_empty() { 0 } else { 1 }
+        + health_w
+        + scroll_badge.chars().count()
+        + unread_badge.chars().count();
+
+    let (badge_span, raw_name) = match app.selected_room() {
+        Some(r) => (Some(r.source.badge_span()), r.name.as_str()),
+        None => (None, "aio-messenger"),
+    };
+    let badge_w = if badge_span.is_some() { 4 } else { 0 };
+    let left_overhead = 2 + badge_w + 1;
+    let avail_for_name = (area.width as usize)
+        .saturating_sub(left_overhead + right_w + 2)
+        .max(6);
+    let shown_name = truncate_chars(raw_name, avail_for_name);
+    let left_w = left_overhead + shown_name.chars().count();
+    let rule_w = (area.width as usize).saturating_sub(left_w + right_w);
+
+    let mut spans = vec![Span::styled("─ ", Style::default().fg(Color::DarkGray))];
+    if let Some(badge) = badge_span {
+        spans.push(badge);
+        spans.push(Span::raw(" "));
+    }
+    spans.push(Span::styled(
+        format!("{shown_name} "),
+        Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+    ));
+    spans.push(Span::styled(
+        "─".repeat(rule_w),
+        Style::default().fg(Color::DarkGray),
+    ));
+    if !filter_tag.is_empty() {
+        spans.push(Span::styled(
+            filter_tag,
+            Style::default()
+                .fg(app.platform_filter.color())
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    spans.push(Span::raw(" "));
+    if app.session.work_client {
+        spans.push(Span::styled(
+            "[WORK]",
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        ));
+    } else {
+        spans.extend(app.health.dot_spans());
+    }
+    if !scroll_badge.is_empty() {
+        spans.push(Span::styled(scroll_badge, Style::default().fg(Color::Yellow)));
+    }
+    if !unread_badge.is_empty() {
+        spans.push(Span::styled(
+            unread_badge,
+            Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+        ));
+    }
+    f.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+fn run_inline_chat_picker(app: &mut App) -> io::Result<Option<usize>> {
+    let mut picker = Terminal::with_options(
+        CrosstermBackend::new(io::stdout()),
+        TerminalOptions {
+            viewport: Viewport::Inline(app.inline_lines),
+        },
+    )?;
+    app.filter.clear();
+    let mut sel: usize = 0;
+    let result = loop {
+        app.handle_events();
+        let vis = app.visible_indices();
+        if vis.is_empty() {
+            sel = 0;
+        } else {
+            sel = sel.min(vis.len() - 1);
+        }
+
+        picker.draw(|f| {
+            let area = f.area();
+            let rows = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Length(1), Constraint::Min(1), Constraint::Length(1)])
+                .split(area);
+
+            let filter_pill = format!("[{}]", app.platform_filter.label());
+            let prompt_prefix_w = 6 + filter_pill.chars().count() + 3;
+            let prompt = Line::from(vec![
+                Span::styled(
+                    "Chats ",
+                    Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    filter_pill,
+                    Style::default()
+                        .fg(app.platform_filter.color())
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(" › ", Style::default().fg(Color::DarkGray)),
+                Span::raw(app.filter.as_str()),
+            ]);
+            f.render_widget(Paragraph::new(prompt), rows[0]);
+
+            let max_items = rows[1].height as usize;
+            let start = sel.saturating_sub(max_items.saturating_sub(1));
+            let row_w = rows[1].width as usize;
+            let items: Vec<ListItem> = vis
+                .iter()
+                .enumerate()
+                .skip(start)
+                .take(max_items)
+                .map(|(idx, &ri)| {
+                    let r = &app.rooms[ri];
+                    let count = app.unread.get(&r.id).copied().unwrap_or(0);
+                    let marker = if idx == sel { "▸ " } else { "  " };
+                    let count_str = if count > 0 {
+                        format!(" ({count})")
+                    } else {
+                        String::new()
+                    };
+                    let rel = format_rel_time(r.last_ts);
+                    let rel_str = if rel.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · {rel}")
+                    };
+                    let used = 6 + count_str.chars().count() + rel_str.chars().count();
+                    let name_max = row_w.saturating_sub(used).max(6);
+                    let mut spans = vec![
+                        Span::styled(
+                            marker,
+                            if idx == sel {
+                                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
+                            } else {
+                                Style::default().fg(Color::DarkGray)
+                            },
+                        ),
+                        r.source.badge_span(),
+                        Span::raw(" "),
+                        Span::styled(
+                            truncate_chars(&r.name, name_max),
+                            if idx == sel {
+                                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
+                            } else if count > 0 {
+                                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+                            } else {
+                                Style::default()
+                            },
+                        ),
+                    ];
+                    if !count_str.is_empty() {
+                        spans.push(Span::styled(
+                            count_str,
+                            Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                        ));
+                    }
+                    if !rel_str.is_empty() {
+                        spans.push(Span::styled(rel_str, Style::default().fg(Color::DarkGray)));
+                    }
+                    ListItem::new(Line::from(spans))
+                })
+                .collect();
+            if items.is_empty() {
+                f.render_widget(
+                    Paragraph::new("  No matching chats (press ^T to change platform)")
+                        .style(Style::default().fg(Color::DarkGray)),
+                    rows[1],
+                );
+            } else {
+                f.render_widget(List::new(items), rows[1]);
+            }
+
+            let hint = Paragraph::new("↑↓ select · type filter · ^T platform · Enter switch · Esc cancel")
+                .style(Style::default().fg(Color::DarkGray));
+            f.render_widget(hint, rows[2]);
+
+            let cx = rows[0].x + (prompt_prefix_w + app.filter.chars().count()) as u16;
+            f.set_cursor_position((cx.min(rows[0].right().saturating_sub(1)), rows[0].y));
+        })?;
+
+        if event::poll(Duration::from_millis(80))? {
+            let ev = event::read()?;
+            if let Event::Paste(text) = &ev {
+                let flat = text.replace(['\r', '\n'], " ");
+                app.filter.push_str(flat.trim());
+                sel = 0;
+                continue;
+            }
+            if let Event::Key(key) = ev {
+                if key.kind != KeyEventKind::Press {
+                    continue;
+                }
+                let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+                match key.code {
+                    KeyCode::Esc => break None,
+                    KeyCode::Char('c') | KeyCode::Char('o') if ctrl => break None,
+                    KeyCode::Char('t') if ctrl => {
+                        app.platform_filter = app.platform_filter.next();
+                        sel = 0;
+                    }
+                    KeyCode::Enter => break if vis.is_empty() { None } else { Some(sel) },
+                    KeyCode::Up => sel = sel.saturating_sub(1),
+                    KeyCode::Char('p') if ctrl => sel = sel.saturating_sub(1),
+                    KeyCode::Down => {
+                        if !vis.is_empty() {
+                            sel = (sel + 1).min(vis.len() - 1);
+                        }
+                    }
+                    KeyCode::Char('n') if ctrl => {
+                        if !vis.is_empty() {
+                            sel = (sel + 1).min(vis.len() - 1);
+                        }
+                    }
+                    KeyCode::Backspace => {
+                        app.filter.pop();
+                        sel = 0;
+                    }
+                    KeyCode::Char('u') if ctrl => {
+                        app.filter.clear();
+                        sel = 0;
+                    }
+                    KeyCode::Char(c) if !ctrl => {
+                        app.filter.push(c);
+                        sel = 0;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    };
+    picker.clear()?;
+    Ok(result)
+}
+
+fn new_inline_terminal(lines: u16) -> io::Result<Terminal<CrosstermBackend<io::Stdout>>> {
+    Terminal::with_options(
+        CrosstermBackend::new(io::stdout()),
+        TerminalOptions {
+            viewport: Viewport::Inline(lines),
+        },
+    )
+}
+
+pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
+    enable_raw_mode()?;
+    execute!(io::stdout(), EnableBracketedPaste)?;
+    let mut terminal = new_inline_terminal(app.inline_lines)?;
+
+    let exit = loop {
+        app.handle_events();
+        if let Some(rid) = &app.current_room {
+            app.unread.remove(rid);
+        }
+
+        terminal.draw(|f| {
+            let area = f.area();
+            let rows = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([
+                    Constraint::Length(1),
+                    Constraint::Min(1),
+                    Constraint::Length(1),
+                    Constraint::Length(1),
+                ])
+                .split(area);
+
+            draw_inline_header(f, app, rows[0]);
+
+            let msg_area = rows[1];
+            if let Some(rid) = &app.current_room {
+                if let Some(events) = app.messages.get(rid) {
+                    if events.is_empty() {
+                        f.render_widget(
+                            Paragraph::new("No messages")
+                                .style(Style::default().fg(Color::DarkGray)),
+                            msg_area,
+                        );
+                    } else {
+                        let lines = build_message_lines(events, &app.thumbs, &app.member_names, &app.session);
+                        let width = msg_area.width.max(1) as usize;
+                        let total_rows: u16 = lines
+                            .iter()
+                            .map(|l| l.width().max(1).div_ceil(width) as u16)
+                            .sum();
+                        let max_scroll = total_rows.saturating_sub(msg_area.height);
+                        let scroll_y =
+                            max_scroll.saturating_sub(app.scroll_from_bottom.min(max_scroll));
+                        let p = Paragraph::new(lines).wrap(Wrap { trim: false });
+                        f.render_widget(p.scroll((scroll_y, 0)), msg_area);
+                    }
+                } else {
+                    f.render_widget(
+                        Paragraph::new("Loading…").style(Style::default().fg(Color::DarkGray)),
+                        msg_area,
+                    );
+                }
+            } else {
+                let empty_msg = if app.rooms.is_empty() {
+                    "Loading chats…"
+                } else {
+                    "No chats in this filter (press ^T or /all)"
+                };
+                f.render_widget(
+                    Paragraph::new(empty_msg).style(Style::default().fg(Color::DarkGray)),
+                    msg_area,
+                );
+            }
+
+            let prompt_prefix = "› ";
+            let max_in = rows[2].width.saturating_sub(3) as usize;
+            let chars: Vec<char> = app.input.chars().collect();
+            let cursor_char = app.input[..app.cursor_byte].chars().count();
+            let scroll_x = cursor_char.saturating_sub(max_in);
+            let visible: String = chars.iter().skip(scroll_x).take(max_in + 1).collect();
+            let input_line = Line::from(vec![
+                Span::styled(
+                    prompt_prefix,
+                    Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                ),
+                if app.input.is_empty() {
+                    Span::styled("Message or /help…", Style::default().fg(Color::DarkGray))
+                } else {
+                    Span::raw(if app.login_mode || app.input.starts_with("/login ") {
+                        "•".repeat(visible.chars().count())
+                    } else {
+                        visible
+                    })
+                },
+            ]);
+            f.render_widget(Paragraph::new(input_line), rows[2]);
+
+            let hint = "←→ chat · ^O pick · ^T filter · ^F full · /help · ^D quit";
+            let dock = if app.status.is_empty() {
+                hint.to_string()
+            } else {
+                format!("{}  │  {hint}", app.status)
+            };
+            let dock = if app.session.work_client {
+                format!("[WORK · zero-disk]  │  {dock}")
+            } else {
+                match app.health.warning_banner() {
+                    Some(w) => format!("⚠ {w}  │  {dock}"),
+                    None => dock,
+                }
+            };
+            f.render_widget(
+                Paragraph::new(truncate_chars(&dock, rows[3].width as usize))
+                    .style(Style::default().fg(Color::DarkGray)),
+                rows[3],
+            );
+
+            let cx = rows[2].x + 2 + (cursor_char - scroll_x) as u16;
+            f.set_cursor_position((cx.min(rows[2].right().saturating_sub(1)), rows[2].y));
+        })?;
+
+        if event::poll(Duration::from_millis(80))? {
+            let ev = event::read()?;
+            if let Event::Paste(text) = &ev {
+                app.handle_paste(text);
+                continue;
+            }
+            if let Event::Key(key) = ev {
+                if key.kind != KeyEventKind::Press {
+                    continue;
+                }
+                let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+                if key.code == KeyCode::Char('d') && ctrl {
+                    break UiExit::Quit;
+                }
+                if key.code == KeyCode::Char('f') && ctrl {
+                    break UiExit::SwitchMode;
+                }
+                if key.code == KeyCode::Char('c') && ctrl {
+                    if app.input.is_empty() {
+                        break UiExit::Quit;
+                    }
+                    app.input.clear();
+                    app.cursor_byte = 0;
+                    continue;
+                }
+                if key.modifiers.contains(KeyModifiers::ALT) {
+                    if let KeyCode::Char(c @ '1'..='9') = key.code {
+                        let idx = (c as usize) - ('1' as usize);
+                        let vis_len = app.visible_indices().len();
+                        if idx < vis_len {
+                            app.select_index(idx);
+                        }
+                        continue;
+                    }
+                }
+                if key.code == KeyCode::Char('u') && ctrl {
+                    if app.input.is_empty() {
+                        app.jump_unread();
+                    } else {
+                        app.kill_to_start();
+                    }
+                    continue;
+                }
+                if app.input.is_empty() && key.code == KeyCode::Tab {
+                    app.jump_unread();
+                    continue;
+                }
+                if (key.code == KeyCode::Char('o') && ctrl)
+                    || (app.input.is_empty() && matches!(key.code, KeyCode::Up | KeyCode::Down))
+                {
+                    terminal.clear()?;
+                    if let Some(sel) = run_inline_chat_picker(app)? {
+                        app.select_index(sel);
+                        if let Some(rid) = app.current_room.clone() {
+                            app.record_open(&rid);
+                        }
+                    }
+                    app.filter.clear();
+                    terminal = new_inline_terminal(app.inline_lines)?;
+                    continue;
+                }
+                if key.code == KeyCode::Char('t') && ctrl {
+                    app.cycle_platform_filter();
+                    continue;
+                }
+                if key.code == KeyCode::Char('r') && ctrl {
+                    app.refresh();
+                    continue;
+                }
+                if handle_readline_key(app, &key) {
+                    continue;
+                }
+
+                match key.code {
+                    KeyCode::Enter => {
+                        let msg = app.input.trim().to_string();
+                        app.input.clear();
+                        app.cursor_byte = 0;
+                        match app.execute_input(msg, false) {
+                            CommandAction::Quit => break UiExit::Quit,
+                            CommandAction::SwitchMode => break UiExit::SwitchMode,
+                            CommandAction::OpenPicker => {
+                                terminal.clear()?;
+                                if let Some(sel) = run_inline_chat_picker(app)? {
+                                    app.select_index(sel);
+                                    if let Some(rid) = app.current_room.clone() {
+                                        app.record_open(&rid);
+                                    }
+                                }
+                                app.filter.clear();
+                                terminal = new_inline_terminal(app.inline_lines)?;
+                            }
+                            CommandAction::ResizeInline(lines) => {
+                                terminal.clear()?;
+                                terminal = new_inline_terminal(lines)?;
+                            }
+                            CommandAction::None => {}
+                        }
+                    }
+                    KeyCode::Backspace => app.backspace(),
+                    KeyCode::PageUp => {
+                        app.scroll_from_bottom = app.scroll_from_bottom.saturating_add(4);
+                    }
+                    KeyCode::PageDown => {
+                        app.scroll_from_bottom = app.scroll_from_bottom.saturating_sub(4);
+                    }
+                    KeyCode::End => {
+                        if app.input.is_empty() {
+                            app.scroll_from_bottom = 0;
+                        } else {
+                            app.move_cursor_end();
+                        }
+                    }
+                    KeyCode::Left => {
+                        if app.input.is_empty() {
+                            app.move_selection(-1);
+                        } else {
+                            app.move_cursor_left();
+                        }
+                    }
+                    KeyCode::Right => {
+                        if app.input.is_empty() {
+                            app.move_selection(1);
+                        } else {
+                            app.move_cursor_right();
+                        }
+                    }
+                    KeyCode::Char(c) if !ctrl => {
+                        app.insert_char(c);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    };
+
+    terminal.clear()?;
+    execute!(io::stdout(), DisableBracketedPaste)?;
+    disable_raw_mode()?;
+    if exit == UiExit::Quit {
+        println!();
+    }
+    Ok(exit)
+}
+
+fn draw_fullscreen(f: &mut Frame, app: &mut App) {
+    let root = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(5), Constraint::Length(1)])
+        .split(f.area());
+
+    let chat_area = if app.show_sidebar {
+        let cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Length(34), Constraint::Min(30)])
+            .split(root[0]);
+        draw_chats(f, app, cols[0]);
+        cols[1]
+    } else {
+        root[0]
+    };
+
+    let right = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(3), Constraint::Length(3)])
+        .split(chat_area);
+
+    draw_messages(f, app, right[0]);
+    draw_input(f, app, right[1]);
+    draw_status(f, app, root[1]);
+}
+
+fn draw_chats(f: &mut Frame, app: &mut App, area: Rect) {
+    let vis = app.visible_indices();
+    let inner_w = area.width.saturating_sub(4) as usize;
+    let items: Vec<ListItem> = vis
+        .iter()
+        .map(|&ri| {
+            let r = &app.rooms[ri];
+            let count = app.unread.get(&r.id).copied().unwrap_or(0);
+            let is_cur = app.current_room.as_deref() == Some(r.id.as_str());
+            let prefix = if is_cur {
+                "▸ "
+            } else if count > 0 {
+                "● "
+            } else {
+                "  "
+            };
+            let prefix_style = if is_cur {
+                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::Cyan)
+            };
+            let style = if count > 0 {
+                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+            } else if is_cur {
+                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            let count_str = if count > 0 {
+                format!(" ({count})")
+            } else {
+                String::new()
+            };
+            let rel = format_rel_time(r.last_ts);
+            let rel_str = if rel.is_empty() {
+                String::new()
+            } else {
+                format!(" · {rel}")
+            };
+            let used = 6 + count_str.chars().count() + rel_str.chars().count();
+            let name_max = inner_w.saturating_sub(used).max(4);
+            let mut spans = vec![
+                Span::styled(prefix, prefix_style),
+                r.source.badge_span(),
+                Span::raw(" "),
+                Span::styled(truncate_chars(&r.name, name_max), style),
+            ];
+            if !count_str.is_empty() {
+                spans.push(Span::styled(
+                    count_str,
+                    Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                ));
+            }
+            if !rel_str.is_empty() {
+                spans.push(Span::styled(rel_str, Style::default().fg(Color::DarkGray)));
+            }
+            ListItem::new(Line::from(spans))
+        })
+        .collect();
+
+    let total_unread: usize = app.unread.values().sum();
+    let filter_tag = if app.platform_filter == PlatformFilter::All {
+        String::new()
+    } else {
+        format!(" [{}]", app.platform_filter.label())
+    };
+    let title = if app.focus == Focus::Search {
+        format!(" /{}▏{filter_tag} ", app.filter)
+    } else if !app.filter.is_empty() {
+        format!(" /{}/{filter_tag} ", app.filter)
+    } else if total_unread > 0 {
+        format!(" Chats ({total_unread}){filter_tag} ")
+    } else {
+        format!(" Chats{filter_tag} ")
+    };
+
+    let block = Block::default()
+        .title(title)
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .padding(Padding::horizontal(1))
+        .border_style(border_style(matches!(app.focus, Focus::Chats | Focus::Search)));
+
+    let list = List::new(items).block(block).highlight_style(
+        Style::default()
+            .fg(Color::Black)
+            .bg(Color::Cyan)
+            .add_modifier(Modifier::BOLD),
+    );
+
+    f.render_stateful_widget(list, area, &mut app.list_state);
+}
+
+fn draw_messages(f: &mut Frame, app: &App, area: Rect) {
+    let title_line = match app.selected_room() {
+        Some(r) => Line::from(vec![
+            Span::raw(" "),
+            r.source.badge_span(),
+            Span::raw(format!(" {} ", r.name)),
+        ]),
+        None => Line::from(" Messages "),
+    };
+
+    let mut block = Block::default()
+        .title(title_line)
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(Color::DarkGray));
+
+    if app.scroll_from_bottom > 0 {
+        block = block.title_bottom(
+            Line::from(Span::styled(
+                " ↑ scrolled · End to jump ",
+                Style::default().fg(Color::Yellow),
+            ))
+            .alignment(Alignment::Right),
+        );
+    }
+
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    let Some(rid) = &app.current_room else {
+        return;
+    };
+    let Some(events) = app.messages.get(rid) else {
+        let p = Paragraph::new("Loading…").style(Style::default().fg(Color::DarkGray));
+        f.render_widget(p, inner);
+        return;
+    };
+
+    let lines = build_message_lines(events, &app.thumbs, &app.member_names, &app.session);
+
+    let text_area = Rect {
+        width: inner.width.saturating_sub(1).max(1),
+        ..inner
+    };
+    let width = text_area.width.max(1) as usize;
+    let total_rows: u16 = lines
+        .iter()
+        .map(|l| l.width().max(1).div_ceil(width) as u16)
+        .sum();
+    let max_scroll = total_rows.saturating_sub(inner.height);
+    let scroll_y = max_scroll.saturating_sub(app.scroll_from_bottom.min(max_scroll));
+    let p = Paragraph::new(lines).wrap(Wrap { trim: false });
+
+    f.render_widget(p.scroll((scroll_y, 0)), text_area);
+
+    if max_scroll > 0 {
+        let mut sb_state = ScrollbarState::new(max_scroll as usize).position(scroll_y as usize);
+        let sb = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+            .style(Style::default().fg(Color::DarkGray));
+        f.render_stateful_widget(sb, inner, &mut sb_state);
+    }
+}
+
+fn draw_input(f: &mut Frame, app: &App, area: Rect) {
+    let active = app.focus == Focus::Input;
+    let block = Block::default()
+        .title(if active {
+            " Message (Enter send · Esc back · /help) "
+        } else {
+            " Message "
+        })
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(border_style(active));
+
+    let inner = block.inner(area);
+    let max_in = inner.width.saturating_sub(1) as usize;
+    let chars: Vec<char> = app.input.chars().collect();
+    let cursor_char = app.input[..app.cursor_byte].chars().count();
+    let scroll_x = cursor_char.saturating_sub(max_in);
+    let visible: String = chars.iter().skip(scroll_x).take(max_in + 1).collect();
+
+    let text = if app.input.is_empty() && !active {
+        Span::styled(
+            "Press Enter or Tab to type…",
+            Style::default().fg(Color::DarkGray),
+        )
+    } else if app.login_mode || app.input.starts_with("/login ") {
+        Span::raw("•".repeat(visible.chars().count()))
+    } else {
+        Span::raw(visible)
+    };
+    let p = Paragraph::new(Line::from(text)).block(block);
+    f.render_widget(p, area);
+
+    if active && inner.width > 0 {
+        let x = inner.x + (cursor_char - scroll_x) as u16;
+        f.set_cursor_position((x.min(inner.right().saturating_sub(1)), inner.y));
+    }
+}
+
+fn draw_status(f: &mut Frame, app: &App, area: Rect) {
+    let help = "↑↓/jk chats · / search · ^T filter · ^B sidebar · ^F dock · Enter/Tab focus · r refresh · q quit";
+    let mut spans = if app.session.work_client {
+        vec![Span::styled(
+            "[WORK · zero-disk]",
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        )]
+    } else {
+        app.health.dot_spans()
+    };
+    spans.push(Span::styled("  │  ", Style::default().fg(Color::DarkGray)));
+    if !app.session.work_client {
+        if let Some(w) = app.health.warning_banner() {
+            spans.push(Span::styled(
+                format!("⚠ {w}  │  "),
+                Style::default().fg(Color::Yellow),
+            ));
+        }
+    }
+    if !app.status.is_empty() {
+        spans.push(Span::styled(
+            format!("{}  │  ", app.status),
+            Style::default().fg(Color::Gray),
+        ));
+    }
+    spans.push(Span::styled(help, Style::default().fg(Color::DarkGray)));
+    f.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+pub fn run_fullscreen(app: &mut App) -> io::Result<UiExit> {
+    enable_raw_mode()?;
+    let mut stdout = io::stdout();
+    execute!(stdout, EnterAlternateScreen, EnableBracketedPaste)?;
+    let backend = CrosstermBackend::new(stdout);
+    let mut terminal = Terminal::new(backend)?;
+
+    let exit = loop {
+        app.handle_events();
+        terminal.draw(|f| draw_fullscreen(f, app))?;
+
+        if event::poll(Duration::from_millis(80))? {
+            let ev = event::read()?;
+            if let Event::Paste(text) = &ev {
+                app.handle_paste(text);
+                continue;
+            }
+            if let Event::Key(key) = ev {
+                if key.kind != KeyEventKind::Press {
+                    continue;
+                }
+                let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+                if key.code == KeyCode::Char('c') && ctrl {
+                    break UiExit::Quit;
+                }
+                if key.code == KeyCode::Char('f') && ctrl {
+                    break UiExit::SwitchMode;
+                }
+                if key.code == KeyCode::Char('t') && ctrl {
+                    app.cycle_platform_filter();
+                    continue;
+                }
+                if key.code == KeyCode::Char('b') && ctrl {
+                    app.show_sidebar = !app.show_sidebar;
+                    if !app.show_sidebar && matches!(app.focus, Focus::Chats | Focus::Search) {
+                        app.focus = Focus::Input;
+                    }
+                    continue;
+                }
+                if key.code == KeyCode::Char('u') && ctrl {
+                    if app.focus == Focus::Input && !app.input.is_empty() {
+                        app.kill_to_start();
+                    } else {
+                        app.scroll_from_bottom = app.scroll_from_bottom.saturating_add(6);
+                    }
+                    continue;
+                }
+                if key.code == KeyCode::Char('d') && ctrl {
+                    app.scroll_from_bottom = app.scroll_from_bottom.saturating_sub(6);
+                    continue;
+                }
+                match app.focus {
+                    Focus::Chats => match key.code {
+                        KeyCode::Char('q') => break UiExit::Quit,
+                        KeyCode::Char('/') => {
+                            app.focus = Focus::Search;
+                        }
+                        KeyCode::Esc => {
+                            if !app.filter.is_empty() {
+                                app.filter.clear();
+                                app.select_index(0);
+                            }
+                        }
+                        KeyCode::Up | KeyCode::Char('k') => app.move_selection(-1),
+                        KeyCode::Down | KeyCode::Char('j') => app.move_selection(1),
+                        KeyCode::Enter | KeyCode::Tab => {
+                            if let Some(rid) = &app.current_room {
+                                app.unread.remove(rid);
+                            }
+                            app.focus = Focus::Input;
+                        }
+                        KeyCode::Char('m') => {
+                            if let Some(rid) = &app.current_room {
+                                app.unread.remove(rid);
+                            }
+                        }
+                        KeyCode::PageUp => {
+                            app.scroll_from_bottom = app.scroll_from_bottom.saturating_add(8);
+                        }
+                        KeyCode::PageDown => {
+                            app.scroll_from_bottom = app.scroll_from_bottom.saturating_sub(8);
+                        }
+                        KeyCode::End => {
+                            app.scroll_from_bottom = 0;
+                        }
+                        KeyCode::Char('r') => app.refresh(),
+                        KeyCode::Char('o') => {
+                            let _ = app.execute_input("/open".into(), true);
+                        }
+                        KeyCode::Char('s') => {
+                            let _ = app.execute_input("/save".into(), true);
+                        }
+                        _ => {}
+                    },
+                    Focus::Search => match key.code {
+                        KeyCode::Esc => {
+                            app.filter.clear();
+                            app.focus = Focus::Chats;
+                            app.select_index(0);
+                        }
+                        KeyCode::Enter => {
+                            app.focus = Focus::Chats;
+                            app.select_index(0);
+                        }
+                        KeyCode::Backspace => {
+                            app.filter.pop();
+                            app.select_index(0);
+                        }
+                        KeyCode::Char(c) if !ctrl => {
+                            app.filter.push(c);
+                            app.select_index(0);
+                        }
+                        _ => {}
+                    },
+                    Focus::Input => {
+                        if handle_readline_key(app, &key) {
+                            continue;
+                        }
+                        match key.code {
+                            KeyCode::Esc | KeyCode::Tab => {
+                                if !app.show_sidebar {
+                                    app.show_sidebar = true;
+                                }
+                                app.focus = Focus::Chats;
+                            }
+                            KeyCode::Enter => {
+                                let msg = app.input.trim().to_string();
+                                app.input.clear();
+                                app.cursor_byte = 0;
+                                match app.execute_input(msg, true) {
+                                    CommandAction::Quit => break UiExit::Quit,
+                                    CommandAction::SwitchMode => break UiExit::SwitchMode,
+                                    CommandAction::OpenPicker => {
+                                        app.show_sidebar = true;
+                                        app.focus = Focus::Search;
+                                    }
+                                    CommandAction::ResizeInline(_) | CommandAction::None => {}
+                                }
+                            }
+                            KeyCode::Backspace => app.backspace(),
+                            KeyCode::Left => app.move_cursor_left(),
+                            KeyCode::Right => app.move_cursor_right(),
+                            KeyCode::PageUp => {
+                                app.scroll_from_bottom = app.scroll_from_bottom.saturating_add(8);
+                            }
+                            KeyCode::PageDown => {
+                                app.scroll_from_bottom = app.scroll_from_bottom.saturating_sub(8);
+                            }
+                            KeyCode::End => {
+                                if app.input.is_empty() {
+                                    app.scroll_from_bottom = 0;
+                                } else {
+                                    app.move_cursor_end();
+                                }
+                            }
+                            KeyCode::Char(c) if !ctrl => {
+                                app.insert_char(c);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    execute!(terminal.backend_mut(), DisableBracketedPaste)?;
+    disable_raw_mode()?;
+    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
+    terminal.show_cursor()?;
+    Ok(exit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::work_client::{SecretString, DEFAULT_HOMESERVER, DEFAULT_USER_ID};
+
+    #[test]
+    fn hides_download_hints_in_work_client_mode() {
+        let session = SessionContext::new(
+            DEFAULT_HOMESERVER.into(),
+            DEFAULT_USER_ID.into(),
+            SecretString::new("syt_test".into()),
+            true,
+            true,
+        );
+        let evs = vec![
+            MsgEvent {
+                sender: "@alice:localhost".into(),
+                ts_ms: 1_700_000_000_000,
+                msgtype: "m.image".into(),
+                body: "photo.jpg".into(),
+                url: Some("mxc://localhost/abc".into()),
+            },
+            MsgEvent {
+                sender: "@alice:localhost".into(),
+                ts_ms: 1_700_000_001_000,
+                msgtype: "m.file".into(),
+                body: "doc.pdf".into(),
+                url: Some("mxc://localhost/def".into()),
+            },
+        ];
+        let rendered: String =
+            build_message_lines(&evs, &HashMap::new(), &HashMap::new(), &session)
+                .into_iter()
+                .map(|l| l.to_string())
+                .collect::<Vec<_>>()
+                .join("\n");
+        assert!(rendered.contains("zero-disk: view/save disabled"));
+        assert!(rendered.contains("zero-disk: save disabled"));
+        assert!(!rendered.contains("/o open"));
+    }
+}
