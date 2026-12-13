@@ -22,6 +22,12 @@ bridge/synapse/*.key
 bridge/meta/config.yaml
 bridge/meta/registration.yaml
 bridge/meta/logs/
+bridge/zalo/config.yaml
+bridge/zalo/registration.yaml
+bridge/zalo/state/
+bridge/zalo/logs/
+bridge/zalo/mautrix-zalo
+bridge/zalo/sidecar/node_modules/
 bridge/iamb-config/
 *.db
 *.db-*
