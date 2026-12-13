@@ -1,0 +1,10 @@
+sidecar/node_modules/
+state/
+logs/
+mautrix-zalo
+config.yaml
+registration.yaml
+*.db
+*.db-*
+*.log
+*.log.*
