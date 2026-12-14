@@ -5,6 +5,21 @@ ROOT="${0:A:h}"
 BRIDGE="$ROOT/bridge"
 TUI_BIN="$ROOT/tui/target/release/messenger-tui"
 
+# Rebuild whenever cargo is present: cargo's incremental check is near-free when the binary is
+# current, and a binary left over from an older checkout may lack newer flags (e.g. --direct).
+# Without cargo, an existing binary is used as is.
+ensure_built() {
+  local bin="$1" manifest="$2"
+  if command -v cargo >/dev/null 2>&1; then
+    # Build from the crate's directory so rustup applies its rust-toolchain.toml; with
+    # --manifest-path alone rustup picks the toolchain from the caller's directory.
+    (cd "${manifest:h}" && cargo build --release)
+  elif [[ ! -x "$bin" ]]; then
+    echo "aio-messenger: cargo is needed to build $bin" >&2
+    exit 1
+  fi
+}
+
 export NO_PROXY="127.0.0.1,localhost"
 export no_proxy="127.0.0.1,localhost"
 
@@ -24,22 +39,15 @@ fi
 if [[ "${1:-}" == "--direct" ]]; then
   CONNECTOR_DIR="$ROOT/connectors/messenger"
   CONNECTOR_BIN="$CONNECTOR_DIR/target/release/aio-messenger-connector"
-  if [[ ! -x "$CONNECTOR_BIN" || ! -x "$TUI_BIN" ]] && ! command -v cargo >/dev/null 2>&1; then
-    echo "aio-messenger: cargo is needed to build the TUI and the Messenger connector" >&2
-    exit 1
-  fi
-  if [[ ! -x "$CONNECTOR_BIN" ]]; then
-    # The connector pins its protocol crate by git revision; git's own client fetches it.
-    CARGO_NET_GIT_FETCH_WITH_CLI=true cargo build --release --manifest-path "$CONNECTOR_DIR/Cargo.toml"
-  fi
+  # The connector pins its protocol crate by git revision; git's own client fetches it.
+  export CARGO_NET_GIT_FETCH_WITH_CLI=true
+  ensure_built "$CONNECTOR_BIN" "$CONNECTOR_DIR/Cargo.toml"
   case "${2:-}" in
     login|check|path)
       exec "$CONNECTOR_BIN" "${@:2}"
       ;;
   esac
-  if [[ ! -x "$TUI_BIN" ]]; then
-    cargo build --release --manifest-path "$ROOT/tui/Cargo.toml"
-  fi
+  ensure_built "$TUI_BIN" "$ROOT/tui/Cargo.toml"
   export AIO_MESSENGER_CONNECTOR="$CONNECTOR_BIN"
   exec "$TUI_BIN" "$@"
 fi
@@ -120,8 +128,6 @@ if [[ "${1:-}" == "--services-only" ]]; then
   exit 0
 fi
 
-if [[ ! -x "$TUI_BIN" ]]; then
-  cargo build --release --manifest-path "$ROOT/tui/Cargo.toml"
-fi
+ensure_built "$TUI_BIN" "$ROOT/tui/Cargo.toml"
 
 "$TUI_BIN" "$@"
