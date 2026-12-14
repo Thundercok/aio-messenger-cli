@@ -302,6 +302,7 @@ async fn connect(
         }
     }
     let snapshot_ms = t.elapsed().as_millis();
+    diag!("{}", engine.dir.summary());
     if !cursors.iter().any(|c| c.database == u32::from(map::INBOX)) {
         return Err(ConnectError::Transient("no sync cursor for the inbox".into()));
     }

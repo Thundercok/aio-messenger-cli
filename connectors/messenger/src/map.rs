@@ -22,6 +22,8 @@ pub struct Directory {
     pub peers: HashMap<String, String>,
     /// Threads named by an E2EE metadata op.
     pub encrypted: HashSet<String>,
+    /// Members per thread, from `addParticipantIdToGroupThread`.
+    pub members: HashMap<String, HashSet<String>>,
     pub threads: HashMap<String, ThreadInfo>,
 }
 
@@ -40,7 +42,16 @@ impl ThreadInfo {
     /// default on Messenger, so they are treated as such unless proven otherwise: a send
     /// that silently disappears is worse than one that is refused.
     pub fn encrypted(&self, dir: &Directory) -> bool {
-        self.sync_group == ENCRYPTED || !self.is_group || dir.encrypted.contains(&self.key)
+        self.sync_group == ENCRYPTED || !self.is_group(dir) || dir.encrypted.contains(&self.key)
+    }
+
+    /// Upstream calls a thread a group only when it has a title, so an unnamed group reads
+    /// as a direct chat. More than two members makes it a group; a thread with a hybrid
+    /// peer stays direct.
+    pub fn is_group(&self, dir: &Directory) -> bool {
+        self.is_group
+            || (!dir.peers.contains_key(&self.key)
+                && dir.members.get(&self.key).is_some_and(|m| m.len() > 2))
     }
 }
 
@@ -69,6 +80,12 @@ impl Directory {
             }
             if let Some(key) = ops::e2ee_thread_key(op) {
                 self.encrypted.insert(key);
+            }
+            if let Some(m) = ops::member(op) {
+                self.members
+                    .entry(m.thread_key)
+                    .or_default()
+                    .insert(m.fb_user_id);
             }
         }
         for op in calls {
@@ -133,10 +150,27 @@ impl Directory {
             participants,
             last_activity_ms: t.last_activity_ms,
             unread: None,
-            is_group: t.is_group,
+            is_group: t.is_group(self),
             e2ee: encrypted,
             capabilities: capabilities(encrypted),
         })
+    }
+
+    /// Counts for the connector log: no names, keys or content.
+    pub fn summary(&self) -> String {
+        let total = self.threads.len();
+        let titled = self.threads.values().filter(|t| t.is_group).count();
+        let groups = self.threads.values().filter(|t| t.is_group(self)).count();
+        let with_members = self
+            .threads
+            .keys()
+            .filter(|k| self.members.contains_key(*k))
+            .count();
+        let encrypted = self.threads.values().filter(|t| t.encrypted(self)).count();
+        format!(
+            "threads {total}: titled {titled}, groups {groups}, with member list \
+             {with_members}, treated as encrypted {encrypted}"
+        )
     }
 
     pub fn conversations(&self) -> Vec<WireConversation> {
@@ -314,6 +348,14 @@ pub mod fixtures {
         Value::Array(v)
     }
 
+    pub fn member(thread: &str, user: &str) -> Value {
+        let mut v = row("addParticipantIdToGroupThread", 17);
+        v[2] = b(thread);
+        v[3] = b(user);
+        v[11] = b("80");
+        Value::Array(v)
+    }
+
     pub fn peer(thread: &str, peer: &str) -> Value {
         let mut v = row("verifyHybridThreadExists", 4);
         v[2] = b(thread);
@@ -382,6 +424,46 @@ mod tests {
         let enc = super::fixtures::steps(vec![thread("333", Some("Secret"), TS)]);
         dir.learn(&ls::calls(&enc), ENCRYPTED);
         assert!(dir.conversation("333").unwrap().e2ee);
+    }
+
+    #[test]
+    fn an_unnamed_group_is_a_group() {
+        let calls = steps(vec![
+            thread("444", None, TS),
+            member("444", "100"),
+            member("444", "200"),
+            member("444", "300"),
+            // Two members and no title: still treated as direct, so as encrypted.
+            thread("555", None, TS),
+            member("555", "100"),
+            member("555", "200"),
+            // A hybrid peer keeps a thread direct whatever the member list says.
+            thread("666", None, TS),
+            peer("666", "200"),
+            member("666", "100"),
+            member("666", "200"),
+            member("666", "300"),
+        ]);
+        let mut dir = Directory::default();
+        dir.learn(&ls::calls(&calls), INBOX);
+        let g = dir.conversation("444").unwrap();
+        assert!(g.is_group && !g.e2ee && g.capabilities.send_text);
+        let d = dir.conversation("555").unwrap();
+        assert!(!d.is_group && d.e2ee);
+        assert!(dir.conversation("666").unwrap().e2ee);
+        assert_eq!(
+            dir.summary(),
+            "threads 3: titled 0, groups 1, with member list 3, treated as encrypted 2"
+        );
+        // An unnamed group in the encrypted database stays encrypted.
+        let enc = steps(vec![
+            thread("777", None, TS),
+            member("777", "1"),
+            member("777", "2"),
+            member("777", "3"),
+        ]);
+        dir.learn(&ls::calls(&enc), ENCRYPTED);
+        assert!(dir.conversation("777").unwrap().e2ee);
     }
 
     #[test]
