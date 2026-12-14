@@ -1,0 +1,285 @@
+//! `login`: the user signs in to messenger.com in a Chrome window this command opens, by
+//! hand (password, 2FA, checkpoints: all theirs). Once the browser holds a signed-in session
+//! (`c_user` and `xs` cookies), the cookies are read over the DevTools protocol and saved.
+//!
+//! Adapted from Beirun/messenger-cli `src/login.rs` (AGPL-3.0-only). Differences: no flag
+//! that hides automation from the site; the session goes through `session::save_login`
+//! (atomic, 0600, no silent replace); full cookie attributes are kept so the jar can send
+//! them correctly; nothing printed contains a cookie value.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use futures_util::{SinkExt, StreamExt};
+use messenger_client::cookies::Jar;
+use serde_json::{Value, json};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
+
+use crate::session;
+
+type Ws = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+
+const LOGIN_URL: &str = "https://www.messenger.com/";
+
+pub async fn run(path: &Path, replace: bool) -> Result<()> {
+    if path.exists() && !replace {
+        bail!(
+            "a session is already saved at {}; pass --replace to sign in again over it",
+            path.display()
+        );
+    }
+    let chrome = find_chrome()?;
+    let profile = profile_dir()?;
+    fs::create_dir_all(&profile).context("creating the browser profile directory")?;
+    let mut child = launch(&chrome, &profile)?;
+    eprintln!(
+        "Sign in to Messenger in the Chrome window that opened. Waiting up to {} s.",
+        timeout().as_secs()
+    );
+    let outcome = capture(&profile).await;
+    let _ = child.kill();
+    let _ = child.wait();
+    let jar = outcome?;
+    let account = session::save_login(path, &jar, replace)?;
+    eprintln!(
+        "Signed in as account {account}. Session saved to {} (mode 600).",
+        path.display()
+    );
+    Ok(())
+}
+
+fn timeout() -> Duration {
+    Duration::from_secs(
+        std::env::var("AIO_LOGIN_TIMEOUT")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(300),
+    )
+}
+
+fn launch(chrome: &Path, profile: &Path) -> Result<Child> {
+    let _ = fs::remove_file(profile.join("DevToolsActivePort"));
+    Command::new(chrome)
+        .arg("--remote-debugging-port=0")
+        .arg(format!("--user-data-dir={}", profile.display()))
+        .arg("--no-first-run")
+        .arg("--no-default-browser-check")
+        .arg(LOGIN_URL)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .with_context(|| format!("launching {}", chrome.display()))
+}
+
+async fn capture(profile: &Path) -> Result<Jar> {
+    let (port, path) = wait_for_devtools(&profile.join("DevToolsActivePort"))?;
+    let mut ws = connect(port, &path).await?;
+    let result = poll(&mut ws).await;
+    let _ = ws
+        .send(Message::Text(
+            json!({"id": 0, "method": "Browser.close"}).to_string().into(),
+        ))
+        .await;
+    result
+}
+
+async fn poll(ws: &mut Ws) -> Result<Jar> {
+    let deadline = Instant::now() + timeout();
+    let mut id = 0u64;
+    loop {
+        let cookies = get_cookies(ws, &mut id)
+            .await
+            .context("the browser closed before sign-in finished")?;
+        if signed_in(&cookies) {
+            return to_jar(&cookies);
+        }
+        if Instant::now() >= deadline {
+            bail!("timed out waiting for sign-in");
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
+fn wait_for_devtools(port_file: &Path) -> Result<(u16, String)> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Ok(contents) = fs::read_to_string(port_file) {
+            let mut lines = contents.lines();
+            if let (Some(port), Some(path)) = (lines.next(), lines.next())
+                && let Ok(port) = port.trim().parse::<u16>()
+            {
+                return Ok((port, path.trim().to_owned()));
+            }
+        }
+        if Instant::now() >= deadline {
+            bail!("Chrome did not open a DevTools port");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+async fn connect(port: u16, path: &str) -> Result<Ws> {
+    let url = format!("ws://127.0.0.1:{port}{path}");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        match connect_async(&url).await {
+            Ok((ws, _)) => return Ok(ws),
+            Err(e) if Instant::now() >= deadline => {
+                return Err(e).context("connecting to the browser's DevTools");
+            }
+            Err(_) => tokio::time::sleep(Duration::from_millis(200)).await,
+        }
+    }
+}
+
+async fn get_cookies(ws: &mut Ws, id: &mut u64) -> Result<Vec<Value>> {
+    *id += 1;
+    ws.send(Message::Text(
+        json!({"id": *id, "method": "Storage.getCookies"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .context("asking the browser for cookies")?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let msg = tokio::time::timeout_at(deadline, ws.next())
+            .await
+            .context("the browser did not answer")?
+            .context("the DevTools socket closed")?
+            .context("DevTools socket error")?;
+        let Message::Text(text) = msg else { continue };
+        let value: Value = serde_json::from_str(text.as_str()).context("parsing a DevTools reply")?;
+        if value.get("id").and_then(Value::as_u64) != Some(*id) {
+            continue;
+        }
+        if value.get("error").is_some() {
+            bail!("the browser refused the cookie request");
+        }
+        return Ok(value
+            .pointer("/result/cookies")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default());
+    }
+}
+
+fn is_meta(domain: &str) -> bool {
+    let d = domain.trim_start_matches('.');
+    ["facebook.com", "messenger.com", "fb.com"]
+        .iter()
+        .any(|m| d == *m || d.ends_with(&format!(".{m}")))
+}
+
+fn signed_in(cookies: &[Value]) -> bool {
+    let has = |name: &str| {
+        cookies.iter().any(|c| {
+            c.get("name").and_then(Value::as_str) == Some(name)
+                && c.get("domain").and_then(Value::as_str).is_some_and(is_meta)
+                && c.get("value").and_then(Value::as_str).is_some_and(|v| !v.is_empty())
+        })
+    };
+    has("c_user") && has("xs")
+}
+
+/// CDP cookies to the jar's (Playwright) shape, Meta's domains only.
+fn to_jar(cookies: &[Value]) -> Result<Jar> {
+    let kept: Vec<Value> = cookies
+        .iter()
+        .filter(|c| c.get("domain").and_then(Value::as_str).is_some_and(is_meta))
+        .map(|c| {
+            let s = |k: &str| c.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
+            let session = c.get("session").and_then(Value::as_bool).unwrap_or(false);
+            let expires = if session {
+                -1.0
+            } else {
+                c.get("expires").and_then(Value::as_f64).unwrap_or(-1.0)
+            };
+            json!({
+                "name": s("name"),
+                "value": s("value"),
+                "domain": s("domain"),
+                "path": c.get("path").and_then(Value::as_str).unwrap_or("/"),
+                "expires": expires,
+                "secure": c.get("secure").and_then(Value::as_bool).unwrap_or(false),
+                "httpOnly": c.get("httpOnly").and_then(Value::as_bool).unwrap_or(false),
+            })
+        })
+        .collect();
+    if kept.is_empty() {
+        bail!("the browser holds no Messenger cookies");
+    }
+    Jar::from_json(&Value::Array(kept).to_string()).context("building the cookie jar")
+}
+
+/// `$XDG_DATA_HOME/aio/messenger/chrome-profile`, else `~/.local/share/...`. The profile
+/// keeps the browser signed in, so a later `login --replace` may not need the password.
+pub fn profile_dir() -> Result<PathBuf> {
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+        .context("HOME is not set")?;
+    Ok(base.join("aio/messenger/chrome-profile"))
+}
+
+fn find_chrome() -> Result<PathBuf> {
+    if let Some(p) = std::env::var_os("AIO_CHROME") {
+        return Ok(p.into());
+    }
+    for app in [
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+    ] {
+        if Path::new(app).is_file() {
+            return Ok(app.into());
+        }
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    for name in ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"] {
+        if let Some(p) = std::env::split_paths(&path)
+            .map(|d| d.join(name))
+            .find(|p| p.is_file())
+        {
+            return Ok(p);
+        }
+    }
+    bail!("no Chrome found; set AIO_CHROME to the browser executable")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn c(name: &str, value: &str, domain: &str) -> Value {
+        json!({"name": name, "value": value, "domain": domain, "path": "/",
+               "expires": 1.9e9, "secure": true, "httpOnly": true, "session": false})
+    }
+
+    #[test]
+    fn signed_in_needs_both_meta_cookies() {
+        let both = vec![c("c_user", "100", ".facebook.com"), c("xs", "s", ".facebook.com")];
+        assert!(signed_in(&both));
+        assert!(!signed_in(&both[..1]));
+        let elsewhere = vec![c("c_user", "100", ".evilfacebook.com"), c("xs", "s", ".facebook.com")];
+        assert!(!signed_in(&elsewhere));
+    }
+
+    #[test]
+    fn keeps_only_meta_cookies_with_attributes() {
+        let jar = to_jar(&[
+            c("c_user", "100", ".facebook.com"),
+            c("xs", "s", ".messenger.com"),
+            c("other", "x", "example.com"),
+        ])
+        .unwrap();
+        assert_eq!(jar.get("c_user"), Some("100"));
+        assert_eq!(jar.get("other"), None);
+        let json = jar.to_json();
+        assert!(json.contains("\"httpOnly\":true"));
+        assert!(to_jar(&[c("a", "b", "example.com")]).is_err());
+    }
+}

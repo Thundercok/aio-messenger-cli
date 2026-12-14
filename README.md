@@ -72,6 +72,28 @@ aio-messenger-cli/
 
 This is a local integration workspace, not a hosted messaging service. The documented homeserver endpoint is loopback-only. Do not expose the homeserver or bridge to an untrusted network without configuring appropriate authentication, access controls, and deployment security.
 
+## Direct mode (Matrix-less, experimental)
+
+`./aio-messenger --direct` runs the TUI against Messenger with no Matrix, Synapse, bridge,
+token or port 8008. The TUI talks to an AIO-owned core (`tui/src/aio_core.rs`), which talks to a
+separate connector process ([`connectors/messenger`](connectors/messenger/README.md)) over the
+[connector protocol](docs/connector-protocol.md).
+
+```sh
+./aio-messenger --direct login   # sign in yourself in the Chrome window it opens
+./aio-messenger --direct         # the TUI; /status shows timings, /older loads history
+```
+
+- The connector is **AGPL-3.0-only** and is a separate program; read its README before you
+  distribute it.
+- **Not yet verified against a real account.** Everything is tested offline only.
+- **Group chats only.** End-to-end encrypted 1:1 chats are listed but read-only and empty:
+  Messenger's web gateway returns no history for them and drops sends to them.
+- No media, reactions or read receipts in direct mode yet.
+- The Matrix path below is unchanged and is still the default.
+
+Design, measurements to take and phases: [docs/ARCHITECTURE-v2.md](docs/ARCHITECTURE-v2.md).
+
 ## Development status
 
 This repository is evolving. The current documented and runnable integration path is the local Matrix/Synapse + `mautrix-meta` Messenger setup. This README does not claim complete feature parity between the Rust and Python clients, production readiness, or completed Zalo and iMessage integrations.

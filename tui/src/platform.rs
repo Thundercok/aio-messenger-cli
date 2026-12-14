@@ -3,7 +3,7 @@ use ratatui::{
     text::Span,
 };
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Platform {
     Messenger,
     IMessage,
