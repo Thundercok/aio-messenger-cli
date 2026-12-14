@@ -88,8 +88,11 @@ pub fn send_task(thread_key: i64, text: &str, sync_group: u8, otid_us: i64) -> V
 impl Engine {
     pub fn new(me: String) -> Self {
         Self {
+            dir: Directory {
+                me: me.clone(),
+                ..Directory::default()
+            },
             me,
-            dir: Directory::default(),
             connected: false,
             queue: VecDeque::new(),
             inflight: None,

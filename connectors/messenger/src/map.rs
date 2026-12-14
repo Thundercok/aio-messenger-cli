@@ -13,10 +13,14 @@ use crate::wire::{
 /// The inbox. Database 95 holds the threads Messenger keeps end-to-end encrypted.
 pub const INBOX: u8 = 1;
 pub const ENCRYPTED: u8 = 95;
+/// Members named in an unnamed group's title before the rest become "+N".
+const TITLE_NAMES: usize = 3;
 
 /// What the snapshot and the live stream have told us about threads and people.
 #[derive(Default, Debug)]
 pub struct Directory {
+    /// This account's id: never part of an unnamed group's name.
+    pub me: String,
     pub names: HashMap<String, String>,
     /// A direct thread's other participant, from `verifyHybridThreadExists`.
     pub peers: HashMap<String, String>,
@@ -69,10 +73,14 @@ impl Directory {
     /// Learns from a batch of calls. Returns the thread keys whose metadata changed.
     pub fn learn(&mut self, calls: &[&[Value]], sync_group: u8) -> Vec<String> {
         let mut changed = Vec::new();
+        let mut renamed = HashSet::new();
+        let mut joined = HashSet::new();
         for op in calls {
             if let Some(p) = ops::participant(op)
                 && let Some(name) = p.name
+                && self.names.get(&p.fb_user_id) != Some(&name)
             {
+                renamed.insert(p.fb_user_id.clone());
                 self.names.insert(p.fb_user_id, name);
             }
             if let Some((thread, peer)) = hybrid_peer(op) {
@@ -81,11 +89,14 @@ impl Directory {
             if let Some(key) = ops::e2ee_thread_key(op) {
                 self.encrypted.insert(key);
             }
-            if let Some(m) = ops::member(op) {
-                self.members
-                    .entry(m.thread_key)
+            if let Some(m) = ops::member(op)
+                && self
+                    .members
+                    .entry(m.thread_key.clone())
                     .or_default()
-                    .insert(m.fb_user_id);
+                    .insert(m.fb_user_id)
+            {
+                joined.insert(m.thread_key);
             }
         }
         for op in calls {
@@ -125,24 +136,72 @@ impl Directory {
                 changed.push(key);
             }
         }
+        // An unnamed group's name comes from its members, so a new member or a member's
+        // name arriving after the thread changes what the host shows.
+        let mut later: Vec<String> = self
+            .threads
+            .values()
+            .filter(|t| t.title.is_none() && t.is_group(self))
+            .filter(|t| {
+                joined.contains(&t.key)
+                    || self
+                        .members
+                        .get(&t.key)
+                        .is_some_and(|m| m.iter().any(|id| renamed.contains(id)))
+            })
+            .map(|t| t.key.clone())
+            .filter(|k| !changed.contains(k))
+            .collect();
+        later.sort();
+        changed.extend(later);
         changed
+    }
+
+    /// An unnamed group's other members, named ones first by name, then the rest by id.
+    fn others(&self, key: &str) -> Vec<WireParticipant> {
+        let mut out: Vec<WireParticipant> = self
+            .members
+            .get(key)
+            .into_iter()
+            .flatten()
+            .filter(|id| **id != self.me)
+            .map(|id| WireParticipant {
+                id: id.clone(),
+                name: self.names.get(id).cloned(),
+            })
+            .collect();
+        out.sort_by(|a, b| match (&a.name, &b.name) {
+            (Some(x), Some(y)) => x
+                .to_lowercase()
+                .cmp(&y.to_lowercase())
+                .then_with(|| a.id.cmp(&b.id)),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => a.id.cmp(&b.id),
+        });
+        out
     }
 
     pub fn conversation(&self, key: &str) -> Option<WireConversation> {
         let t = self.threads.get(key)?;
         let encrypted = t.encrypted(self);
+        let is_group = t.is_group(self);
         let mut participants = Vec::new();
         if let Some(peer) = self.peers.get(key) {
             participants.push(WireParticipant {
                 id: peer.clone(),
                 name: self.names.get(peer).cloned(),
             });
+        } else if is_group && t.title.is_none() {
+            participants = self.others(key);
         }
         let title = t.title.clone().or_else(|| {
-            self.peers
-                .get(key)
-                .and_then(|p| self.names.get(p))
-                .cloned()
+            if is_group {
+                let total = self.members.get(key).map_or(0, HashSet::len);
+                group_title(&participants, total)
+            } else {
+                self.peers.get(key).and_then(|p| self.names.get(p)).cloned()
+            }
         });
         Some(WireConversation {
             id: key.to_owned(),
@@ -150,7 +209,7 @@ impl Directory {
             participants,
             last_activity_ms: t.last_activity_ms,
             unread: None,
-            is_group: t.is_group(self),
+            is_group,
             e2ee: encrypted,
             capabilities: capabilities(encrypted),
         })
@@ -205,6 +264,29 @@ impl Directory {
         );
         true
     }
+}
+
+/// "Lan, Minh, Tú +2": up to `TITLE_NAMES` known names of the other members, the rest
+/// counted. A group whose members have no names yet is named by its size, never by ids.
+fn group_title(others: &[WireParticipant], members: usize) -> Option<String> {
+    if others.is_empty() {
+        return None;
+    }
+    let names: Vec<&str> = others
+        .iter()
+        .filter_map(|p| p.name.as_deref())
+        .filter(|n| !n.trim().is_empty())
+        .take(TITLE_NAMES)
+        .collect();
+    if names.is_empty() {
+        return Some(format!("Group ({members} members)"));
+    }
+    let rest = others.len() - names.len();
+    let mut title = names.join(", ");
+    if rest > 0 {
+        title.push_str(&format!(" +{rest}"));
+    }
+    Some(title)
 }
 
 fn boxed(v: &Value) -> Option<&str> {
@@ -464,6 +546,65 @@ mod tests {
         ]);
         dir.learn(&ls::calls(&enc), ENCRYPTED);
         assert!(dir.conversation("777").unwrap().e2ee);
+    }
+
+    #[test]
+    fn an_unnamed_group_is_named_after_its_members() {
+        let mut dir = Directory {
+            me: "100".into(),
+            ..Directory::default()
+        };
+        let calls = steps(vec![
+            contact("100", "Me"),
+            contact("200", "minh"),
+            contact("300", "Lan"),
+            contact("400", "Tú"),
+            contact("500", "An"),
+            thread("444", None, TS),
+            member("444", "100"),
+            member("444", "200"),
+            member("444", "300"),
+            member("444", "400"),
+            member("444", "500"),
+            member("444", "600"),
+            // Members nobody has named yet: the size, never the ids.
+            thread("555", None, TS),
+            member("555", "100"),
+            member("555", "700"),
+            member("555", "800"),
+            // A titled group keeps its title and lists no members.
+            thread("666", Some("Team"), TS),
+            member("666", "100"),
+            member("666", "200"),
+            member("666", "300"),
+        ]);
+        dir.learn(&ls::calls(&calls), INBOX);
+        let g = dir.conversation("444").unwrap();
+        // Self left out; named members by name, case-insensitive; unnamed ones counted.
+        assert_eq!(g.title.as_deref(), Some("An, Lan, minh +2"));
+        let ids: Vec<&str> = g.participants.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["500", "300", "200", "400", "600"]);
+        assert_eq!(
+            dir.conversation("555").unwrap().title.as_deref(),
+            Some("Group (3 members)")
+        );
+        let t = dir.conversation("666").unwrap();
+        assert_eq!(t.title.as_deref(), Some("Team"));
+        assert!(t.participants.is_empty());
+
+        // A name or a member arriving later renames the group; nothing else changes.
+        let later = steps(vec![contact("700", "Hoa"), member("444", "900")]);
+        assert_eq!(dir.learn(&ls::calls(&later), INBOX), ["444", "555"]);
+        assert_eq!(
+            dir.conversation("555").unwrap().title.as_deref(),
+            Some("Hoa +1")
+        );
+        assert_eq!(
+            dir.conversation("444").unwrap().title.as_deref(),
+            Some("An, Lan, minh +3")
+        );
+        // The same facts again are not a change.
+        assert!(dir.learn(&ls::calls(&later), INBOX).is_empty());
     }
 
     #[test]
