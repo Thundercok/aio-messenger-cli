@@ -312,7 +312,7 @@ fn no_screen(
     Some(format!(
         "sign-in opens a Chrome window, and this session has no screen (DISPLAY and \
          WAYLAND_DISPLAY are unset, as over plain SSH). Sign in on a computer with a screen \
-         with `aio-messenger --direct login`, then copy the session file it saves to {} here \
+         with `./aio-messenger --direct login`, then copy the session file it saves to {} here \
          (for example with scp, keeping it mode 600: it is a secret, never paste it into a \
          chat). `ssh -X` with an X server on your side also works",
         session.display()

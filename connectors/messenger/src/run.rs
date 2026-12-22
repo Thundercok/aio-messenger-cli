@@ -118,7 +118,7 @@ pub async fn run(path: &Path) -> i32 {
             io.status(
                 WireStatus::AuthExpired,
                 0,
-                Some(format!("{e}. Sign in with: aio-messenger --direct login")),
+                Some(format!("{e}. Sign in with: ./aio-messenger --direct login")),
             );
             idle(&mut io, &mut Engine::new(String::new())).await;
             2
@@ -232,7 +232,7 @@ async fn supervise(mut session: Session, io: &mut Io) -> i32 {
                             0,
                             Some(
                                 "Messenger signed this session out. Sign in again with: \
-                                 aio-messenger --direct login --replace"
+                                 ./aio-messenger --direct login --replace"
                                     .into(),
                             ),
                         );
@@ -284,7 +284,7 @@ async fn connect(
             return Err(ConnectError::NeedsUser(
                 WireStatus::AuthExpired,
                 "Messenger shows the sign-in page: the saved session expired. Sign in again \
-                 with: aio-messenger --direct login --replace"
+                 with: ./aio-messenger --direct login --replace"
                     .into(),
             ));
         }
@@ -342,7 +342,7 @@ async fn connect(
             GatewayError::Deauth => ConnectError::NeedsUser(
                 WireStatus::AuthExpired,
                 "Messenger signed this session out. Sign in again with: \
-                 aio-messenger --direct login --replace"
+                 ./aio-messenger --direct login --replace"
                     .into(),
             ),
             e => ConnectError::Transient(describe(&e)),

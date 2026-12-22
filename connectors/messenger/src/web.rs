@@ -29,15 +29,15 @@ impl PageState {
         match self {
             Self::Active => "signed in: Messenger accepts this session",
             Self::LoginRequired => {
-                "signed out: sign in again with aio-messenger --direct login --replace"
+                "signed out: sign in again with ./aio-messenger --direct login --replace"
             }
             Self::Checkpoint => {
                 "Meta wants a confirmation: open messenger.com in a browser, confirm, then \
-                 sign in again with aio-messenger --direct login --replace"
+                 sign in again with ./aio-messenger --direct login --replace"
             }
             Self::Blocked => "Meta refused the request for now: try again later",
             Self::Unknown => {
-                "Messenger's page was not recognised: run aio-messenger --direct doctor and \
+                "Messenger's page was not recognised: run ./aio-messenger --direct doctor and \
                  include its output in a bug report"
             }
         }
