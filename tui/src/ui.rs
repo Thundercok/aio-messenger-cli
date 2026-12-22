@@ -713,8 +713,42 @@ impl Redraw {
     }
 }
 
+/// Puts the terminal back however a view loop ends. An I/O error inside the loop (a failed
+/// draw or read, as when the terminal goes away) used to return early with raw mode,
+/// bracketed paste and focus reports still on, and in full screen the alternate screen still
+/// shown: the shell was unusable until `reset`. The normal path restores and then disarms it.
+struct TermRestore {
+    alt_screen: bool,
+    armed: bool,
+}
+
+impl TermRestore {
+    fn new(alt_screen: bool) -> Self {
+        Self {
+            alt_screen,
+            armed: true,
+        }
+    }
+}
+
+impl Drop for TermRestore {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let mut out = io::stdout();
+        let _ = execute!(out, DisableBracketedPaste, DisableFocusChange);
+        let _ = disable_raw_mode();
+        if self.alt_screen {
+            let _ = execute!(out, LeaveAlternateScreen);
+        }
+        let _ = execute!(out, crossterm::cursor::Show);
+    }
+}
+
 pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
     enable_raw_mode()?;
+    let mut restore = TermRestore::new(false);
     execute!(io::stdout(), EnableBracketedPaste, EnableFocusChange)?;
     let mut terminal = new_inline_terminal(app.inline_lines)?;
 
@@ -996,6 +1030,7 @@ pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
     terminal.clear()?;
     execute!(io::stdout(), DisableBracketedPaste, DisableFocusChange)?;
     disable_raw_mode()?;
+    restore.armed = false;
     if exit == UiExit::Quit {
         println!();
     }
@@ -1367,6 +1402,7 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
 
 pub fn run_fullscreen(app: &mut App) -> io::Result<UiExit> {
     enable_raw_mode()?;
+    let mut restore = TermRestore::new(true);
     let mut stdout = io::stdout();
     execute!(
         stdout,
@@ -1568,6 +1604,7 @@ pub fn run_fullscreen(app: &mut App) -> io::Result<UiExit> {
     disable_raw_mode()?;
     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
     terminal.show_cursor()?;
+    restore.armed = false;
     Ok(exit)
 }
 
