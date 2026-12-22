@@ -114,7 +114,7 @@ async fn real_main() -> i32 {
 }
 
 async fn check(path: &std::path::Path) -> i32 {
-    let s = match session::load(path) {
+    let mut s = match session::load(path) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("{e}");
@@ -128,8 +128,16 @@ async fn check(path: &std::path::Path) -> i32 {
             return 1;
         }
     };
-    match web.home(&s.jar).await {
+    let before = s.jar.to_json();
+    match web.home(&mut s.jar).await {
         Ok((state, config)) => {
+            // Cookies Meta rotated while answering are kept, as `run` keeps them.
+            if state == web::PageState::Active
+                && s.jar.to_json() != before
+                && let Err(e) = session::save_rotation(&s)
+            {
+                eprintln!("rotated cookies not saved: {e}");
+            }
             println!(
                 "account {}: {} ({:?}{})",
                 s.account,

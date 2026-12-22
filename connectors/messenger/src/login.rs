@@ -136,10 +136,11 @@ async fn poll(ws: &mut Ws) -> Result<Jar> {
             .await
             .context("the browser closed before sign-in finished")?;
         if signed_in(&cookies) {
-            let jar = to_jar(&cookies)?;
+            let mut jar = to_jar(&cookies)?;
             // The cookies alone do not prove messenger.com accepts them: confirm with the
-            // same request `run` starts with before anything is saved.
-            let verdict = match web.home(&jar).await {
+            // same request `run` starts with before anything is saved. Cookies it rotates
+            // are saved with the rest.
+            let verdict = match web.home(&mut jar).await {
                 Ok((state, config)) if accepted(state, config.is_some()) => return Ok(jar),
                 Ok((state, _)) => format!("messenger.com answered {state:?}"),
                 Err(e) => format!("{e}"),
