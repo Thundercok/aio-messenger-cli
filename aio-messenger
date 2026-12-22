@@ -3,6 +3,10 @@ set -euo pipefail
 
 ROOT="${0:A:h}"
 SELF="$0"
+# Run through PATH (a symlink in ~/.local/bin, say): hints show the name typed, not its full path.
+if [[ "$SELF" == */* && "$(whence -p -- "${SELF:t}" 2>/dev/null)" == "$SELF" ]]; then
+  SELF="${SELF:t}"
+fi
 BRIDGE="$ROOT/bridge"
 TUI_BIN="$ROOT/tui/target/release/messenger-tui"
 

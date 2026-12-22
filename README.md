@@ -22,6 +22,9 @@ cd aio-messenger-cli
 ./aio-messenger --direct login   # first run builds both programs: several minutes
 ```
 
+To run it from any folder, link it onto your PATH, for example
+`ln -s "$PWD/aio-messenger" ~/.local/bin/aio` (then `aio --direct`); it still finds its own folder.
+
 ## First run
 
 ```sh
