@@ -74,7 +74,7 @@ Type a message and press Enter to send it. Commands start with `/`; `/help` list
 - Docked (the default, under your shell prompt): with the input empty, ←→ previous or next
   chat, ↑↓ the chat picker and ^U the next unread chat; ^O pick a chat by name, PgUp/PgDn
   scroll, End back to the newest, ^F full screen, ^D or ^C quit.
-- Full screen: ↑↓ or j/k chats, `/` search, ^B hide the chat list, Enter or Tab to the input,
+- Full screen: ↑↓ or j/k chats, `/` search, ^B hide the chat list, Enter or Tab (or any other letter) to the input,
   Esc back to the list, ^U/^D or PgUp/PgDn scroll, ^F dock again, ^C (or q in the list) quit.
 - With text typed, ^C clears it instead of quitting, and ^D does not quit. Text you have not sent
   stays with its chat when you switch, until you quit.

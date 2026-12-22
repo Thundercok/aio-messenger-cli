@@ -1226,6 +1226,13 @@ fn typing_line(app: &App) -> Option<Line<'static>> {
     })
 }
 
+/// Whether a letter typed in the full-screen chat list starts a message instead of acting on
+/// the list. j, k, q and / keep their list meaning everywhere; in direct mode every other
+/// character is typing, so "hello" does not open an attachment on its "o" or "ok" save one.
+fn list_key_starts_typing(c: char, direct: bool) -> bool {
+    direct && !matches!(c, 'j' | 'k' | 'q' | '/')
+}
+
 /// The last help row when not all of it fits: how to make room, in each layout.
 const HELP_MORE_DOCKED: &str = "… more: /tall or ^F full screen";
 const HELP_MORE_FULL: &str = "… more: ^B hides the chat list, or make the window taller";
@@ -1422,6 +1429,14 @@ pub fn run_fullscreen(app: &mut App) -> io::Result<UiExit> {
                 }
                 match app.focus {
                     Focus::Chats => match key.code {
+                        KeyCode::Char(c)
+                            if !ctrl
+                                && !key.modifiers.contains(KeyModifiers::ALT)
+                                && list_key_starts_typing(c, app.direct.is_some()) =>
+                        {
+                            app.focus = Focus::Input;
+                            app.insert_char(c);
+                        }
                         KeyCode::Char('q') => break UiExit::Quit,
                         KeyCode::Char('/') => {
                             app.focus = Focus::Search;
@@ -1587,6 +1602,20 @@ mod tests {
         assert!(footer(&app).contains("Enter pick · Esc cancel"));
         app.focus = Focus::Chats;
         assert!(footer(&app).contains("↑↓/jk chats"));
+    }
+
+    #[test]
+    fn letters_typed_in_the_chat_list_start_a_message_in_direct_mode() {
+        for c in ['h', 'o', 's', 'm', 'r', 'x', 'đ', 'Ô', '1', ' '] {
+            assert!(list_key_starts_typing(c, true), "{c}");
+        }
+        for c in ['j', 'k', 'q', '/'] {
+            assert!(!list_key_starts_typing(c, true), "{c}");
+        }
+        assert!(
+            !list_key_starts_typing('o', false),
+            "Matrix mode keeps its list keys"
+        );
     }
 
     #[test]
