@@ -57,6 +57,7 @@ matrix_ready() {
 # What a bug report needs, without cookies or message text.
 direct_doctor() {
   local bin="$1" sf log perms verdict
+  echo "checkout:  $(git -C "$ROOT" describe --always --dirty 2>/dev/null || echo 'not a git checkout')"
   # The connector's own pinned toolchain, which may differ from the default one.
   echo "rustc:     $( (cd "$CONNECTOR_DIR" && rustc --version) 2>/dev/null || echo 'not found') (for the connector)"
   echo "rustup:    $(command -v rustup >/dev/null 2>&1 && echo yes || echo no)"
@@ -115,6 +116,7 @@ Direct mode (Messenger without Matrix):
   $SELF --direct doctor              setup and sign-in report for bug reports (no secrets)
   $SELF --direct logout              delete the saved session
   $SELF --direct --help              the TUI's own options and keys
+  $SELF --version                    versions, for a bug report
 
 Matrix mode (Synapse + mautrix bridges, README section Matrix mode):
   $SELF --matrix                     start services and the TUI
@@ -131,9 +133,23 @@ README, section Settings, says what each does.
 EOF
 }
 
-# Launcher help needs nothing built or set up.
+# Versions for a bug report, without building anything.
+print_versions() {
+  local b
+  echo "aio-messenger $(git -C "$ROOT" describe --always --dirty 2>/dev/null || echo '(not a git checkout)')"
+  for b in "$TUI_BIN" "$ROOT/connectors/messenger/target/release/aio-messenger-connector"; do
+    if [[ -x "$b" ]]; then
+      "$b" --version 2>/dev/null || echo "${b:t}: not runnable"
+    else
+      echo "${b:t}: not built yet"
+    fi
+  done
+}
+
+# Launcher help and versions need nothing built or set up.
 case "${1:-}" in
   -h|--help|help) usage; exit 0 ;;
+  -V|--version|version) print_versions; exit 0 ;;
 esac
 
 export NO_PROXY="127.0.0.1,localhost"
