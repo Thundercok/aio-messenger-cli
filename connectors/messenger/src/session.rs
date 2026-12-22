@@ -7,7 +7,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use messenger_client::cookies::Jar;
@@ -171,8 +171,15 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), SessionError> {
         .parent()
         .filter(|d| !d.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    fs::create_dir_all(dir).map_err(w)?;
-    let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+    // Only a folder made here is narrowed to 0700: a session kept in an existing folder
+    // ($HOME, /tmp, a synced folder) must not change who can use that folder.
+    if !dir.exists() {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .map_err(w)?;
+    }
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -237,6 +244,22 @@ mod tests {
         assert_eq!(load(&path).unwrap().account, "200");
         // No temporary files left behind.
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_a_folder_made_for_the_session_is_narrowed() {
+        let dir = tempdir("dirmode");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        // An existing folder (like $HOME) keeps its mode.
+        save_login(&dir.join("session.json"), &jar("100", "a"), false).unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir), 0o755);
+        // Folders made for the session are 0700, every level of them.
+        save_login(&dir.join("a/b/session.json"), &jar("100", "a"), false).unwrap();
+        assert_eq!(mode(&dir.join("a")), 0o700);
+        assert_eq!(mode(&dir.join("a/b")), 0o700);
+        assert_eq!(mode(&dir.join("a/b/session.json")), 0o600);
         fs::remove_dir_all(dir).unwrap();
     }
 

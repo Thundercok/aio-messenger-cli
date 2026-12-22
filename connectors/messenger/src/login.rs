@@ -43,7 +43,7 @@ pub async fn run(path: &Path, replace: bool) -> Result<()> {
     }
     let chrome = find_chrome()?;
     let profile = profile_dir()?;
-    fs::create_dir_all(&profile).context("creating the browser profile directory")?;
+    make_private_dir(&profile).context("creating the browser profile directory")?;
     let mut child = launch(&chrome, &profile)?;
     eprintln!(
         "Sign in to Messenger in the Chrome window that opened. Waiting up to {} s.",
@@ -286,6 +286,17 @@ fn to_jar(cookies: &[Value]) -> Result<Jar> {
     Jar::from_json(&Value::Array(kept).to_string()).context("building the cookie jar")
 }
 
+/// The browser profile holds a signed-in Facebook and Messenger login: only its owner may
+/// open it. Folders made here are 0700, and a profile left by an older version is narrowed.
+fn make_private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+}
+
 /// `$XDG_DATA_HOME/aio/messenger/chrome-profile`, else `~/.local/share/...`. The profile
 /// keeps the browser signed in, so a later `login --replace` may not need the password.
 pub fn profile_dir() -> Result<PathBuf> {
@@ -375,6 +386,23 @@ fn pick_chrome(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_browser_profile_is_private_to_its_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("aio-profile-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let profile = base.join("aio/messenger/chrome-profile");
+        make_private_dir(&profile).unwrap();
+        assert_eq!(mode(&profile), 0o700);
+        assert_eq!(mode(&base.join("aio")), 0o700);
+        // A profile an older version left open is narrowed.
+        fs::set_permissions(&profile, fs::Permissions::from_mode(0o755)).unwrap();
+        make_private_dir(&profile).unwrap();
+        assert_eq!(mode(&profile), 0o700);
+        fs::remove_dir_all(base).unwrap();
+    }
 
     #[test]
     fn login_ends_by_saying_what_to_run_next() {
