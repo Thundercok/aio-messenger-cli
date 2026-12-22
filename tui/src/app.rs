@@ -1910,7 +1910,7 @@ impl App {
 /// `AIO_NOTIFY=1`: a desktop notification through the terminal (OSC 9: iTerm2, kitty,
 /// WezTerm, Ghostty). Off by default: other terminals may print it or ignore it.
 fn notify_enabled() -> bool {
-    std::env::var("AIO_NOTIFY").is_ok_and(|v| v == "1")
+    direct::env_switch("AIO_NOTIFY", false)
 }
 
 /// The notification names the chat and nothing from the message; control characters,
@@ -1943,7 +1943,7 @@ fn mute_until(arg: &str, now_ms: i64) -> Result<i64, String> {
 }
 
 fn bell_enabled() -> bool {
-    std::env::var("AIO_BELL").map_or(true, |v| v != "0")
+    direct::env_switch("AIO_BELL", true)
 }
 
 fn open_path(path: &std::path::Path) {

@@ -116,6 +116,21 @@ const OLD_CONNECTOR: &str = "the Messenger connector is older than this AIO and 
      quit and start aio-messenger again, which rebuilds it (or run cargo build --release in \
      connectors/messenger)";
 
+/// An on/off setting such as `AIO_BELL`: 0/false/no/off and 1/true/yes/on in any case;
+/// unset, empty or anything else keeps `default`. Only "0" and "1" used to count, so
+/// `AIO_READ_RECEIPTS=false` still sent read receipts.
+pub fn switch(value: Option<&str>, default: bool) -> bool {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("0" | "false" | "no" | "off") => false,
+        Some("1" | "true" | "yes" | "on") => true,
+        _ => default,
+    }
+}
+
+pub fn env_switch(name: &str, default: bool) -> bool {
+    switch(std::env::var(name).ok().as_deref(), default)
+}
+
 /// `$AIO_CONNECTOR_LOG`, else `$XDG_STATE_HOME/aio/messenger-connector.log`, else
 /// `~/.local/state/aio/messenger-connector.log`.
 pub fn log_path() -> Option<PathBuf> {
@@ -221,7 +236,7 @@ impl Direct {
             last_status: None,
             was_down: false,
             read_marks: HashMap::new(),
-            read_receipts: std::env::var("AIO_READ_RECEIPTS").map_or(true, |v| v != "0"),
+            read_receipts: env_switch("AIO_READ_RECEIPTS", true),
             connector_commands: Vec::new(),
         }
     }
@@ -1082,6 +1097,22 @@ pub fn fetch_media(url: &str, name: &str) -> Result<PathBuf, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn switches_take_the_usual_spellings() {
+        for off in ["0", "false", "FALSE", "no", "Off", " off "] {
+            assert!(!switch(Some(off), true), "{off}");
+        }
+        for on in ["1", "true", "Yes", "ON"] {
+            assert!(switch(Some(on), false), "{on}");
+        }
+        for unclear in [None, Some(""), Some("maybe"), Some("2")] {
+            assert!(
+                switch(unclear, true) && !switch(unclear, false),
+                "{unclear:?}"
+            );
+        }
+    }
+
     #[test]
     fn pins_are_replaced_whole_and_leave_nothing_beside_them() {
         let dir = std::env::temp_dir().join(format!("aio-pins-{}", std::process::id()));

@@ -103,6 +103,9 @@ Type a message and press Enter to send it. Commands start with `/`; `/help` list
 | `AIO_MESSENGER_SESSION=/path` | Where the session is saved (default `~/.config/aio/messenger/session.json`) |
 | `AIO_CONNECTOR_LOG=/path` | Where the connector writes its log (default `~/.local/state/aio/messenger-connector.log`) |
 
+On/off settings (`AIO_BELL`, `AIO_NOTIFY`, `AIO_READ_RECEIPTS`) take `1`/`0`, `true`/`false`,
+`yes`/`no` or `on`/`off`.
+
 The chat on screen is marked read on Messenger while the terminal has focus, as the app does.
 Chats you muted in Messenger show 🔕 and do not ring.
 
