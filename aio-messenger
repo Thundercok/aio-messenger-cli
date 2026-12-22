@@ -77,6 +77,9 @@ direct_doctor() {
   sf=$(session_file)
   if ! "$bin" --version >/dev/null 2>&1; then
     verdict="the connector is not built: see the build error above (or run $SELF --direct)"
+  elif [[ -n "${DOCTOR_BUILD_FAILED:-}" ]]; then
+    # The report then comes from an older build that may not match this checkout.
+    verdict="the connector did not build from this checkout (error at the top); this report used an older build"
   fi
   # login needs a browser; say which one before anyone tries.
   local browser=""
@@ -210,7 +213,8 @@ if [[ "$mode" == direct ]]; then
   export CARGO_NET_GIT_FETCH_WITH_CLI=true
   if [[ "${1:-}" == doctor ]]; then
     # A failed build is what doctor is for: show the error, then still give the report.
-    ( check_connector_rust && ensure_built "$CONNECTOR_BIN" "$CONNECTOR_DIR/Cargo.toml" ) || true
+    ( check_connector_rust && ensure_built "$CONNECTOR_BIN" "$CONNECTOR_DIR/Cargo.toml" ) \
+      || DOCTOR_BUILD_FAILED=1
   else
     check_connector_rust
     ensure_built "$CONNECTOR_BIN" "$CONNECTOR_DIR/Cargo.toml"

@@ -45,7 +45,7 @@ if command -v zsh >/dev/null 2>&1; then
   out=$(PATH="$tmp/bin:$PATH" AIO_MESSENGER_SESSION="$tmp/session.json" AIO_CONNECTOR_LOG="$tmp/connector.log" \
     zsh "$ROOT/aio-messenger" --direct doctor 2>&1) || { echo "doctor failed after a failed build: $out"; exit 1; }
   printf '%s\n' "$out" | grep -q 'fake build failure'
-  printf '%s\n' "$out" | grep -q '^result:    '
+  printf '%s\n' "$out" | grep -q '^result:    the connector did not build from this checkout'
   rm "$tmp/bin/cargo"
   # Once built, starting prints nothing of cargo's (it would sit above the docked TUI).
   out=$(AIO_MESSENGER_SESSION="$tmp/session.json" zsh "$ROOT/aio-messenger" --direct path 2>&1)
