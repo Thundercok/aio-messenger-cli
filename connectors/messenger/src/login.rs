@@ -54,11 +54,29 @@ pub async fn run(path: &Path, replace: bool) -> Result<()> {
     let _ = child.wait();
     let jar = outcome?;
     let account = session::save_login(path, &jar, replace)?;
-    eprintln!(
-        "Signed in as account {account}. Session saved to {} (mode 600).",
-        path.display()
-    );
+    eprintln!("{}", signed_in_text(&account, path));
     Ok(())
+}
+
+/// The last thing `login` prints: what happened and what to run next.
+fn signed_in_text(account: &str, path: &Path) -> String {
+    format!(
+        "Signed in as account {account}. Session saved to {} (mode 600).\n\
+         Start chatting with: ./aio-messenger --direct",
+        path.display()
+    )
+}
+
+/// Why `login` gave up waiting, and how to get more time.
+fn timed_out_text(last: Option<&str>, secs: u64) -> String {
+    let why = match last {
+        Some(v) => format!("messenger.com never accepted the session ({v})"),
+        None => "the sign-in was not finished".into(),
+    };
+    format!(
+        "timed out after {secs} s: {why}. Run login again; AIO_LOGIN_TIMEOUT=600 gives \
+         10 minutes"
+    )
 }
 
 fn timeout() -> Duration {
@@ -122,10 +140,7 @@ async fn poll(ws: &mut Ws) -> Result<Jar> {
             }
         }
         if Instant::now() >= deadline {
-            match last {
-                Some(v) => bail!("timed out: messenger.com never accepted the session ({v})"),
-                None => bail!("timed out waiting for sign-in"),
-            }
+            bail!(timed_out_text(last.as_deref(), timeout().as_secs()));
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
@@ -350,6 +365,18 @@ fn pick_chrome(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_ends_by_saying_what_to_run_next() {
+        let ok = signed_in_text("100", Path::new("/s.json"));
+        assert!(ok.contains("account 100") && ok.contains("/s.json"), "{ok}");
+        assert!(ok.ends_with("./aio-messenger --direct"), "{ok}");
+        let slow = timed_out_text(None, 300);
+        assert!(slow.starts_with("timed out after 300 s"), "{slow}");
+        assert!(slow.contains("AIO_LOGIN_TIMEOUT=600"), "{slow}");
+        let refused = timed_out_text(Some("messenger.com answered Checkpoint"), 300);
+        assert!(refused.contains("never accepted the session"), "{refused}");
+    }
 
     #[test]
     fn without_a_screen_sign_in_says_how_to_bring_a_session_over() {
