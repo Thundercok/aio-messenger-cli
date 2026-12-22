@@ -33,6 +33,7 @@ pub async fn run(path: &Path, replace: bool) -> Result<()> {
             path.display()
         );
     }
+    login_timeout(std::env::var("AIO_LOGIN_TIMEOUT").ok().as_deref())?;
     if let Some(why) = no_screen(
         cfg!(target_os = "linux"),
         std::env::var_os("DISPLAY"),
@@ -90,12 +91,24 @@ fn timed_out_text(last: Option<&str>, secs: u64) -> String {
 }
 
 fn timeout() -> Duration {
-    Duration::from_secs(
-        std::env::var("AIO_LOGIN_TIMEOUT")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(300),
-    )
+    login_timeout(std::env::var("AIO_LOGIN_TIMEOUT").ok().as_deref()).unwrap_or(DEFAULT_TIMEOUT)
+}
+
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// `AIO_LOGIN_TIMEOUT`: whole seconds, 30 to 3600. Anything else is refused with what it
+/// takes, rather than quietly waiting the default 300 s.
+fn login_timeout(raw: Option<&str>) -> Result<Duration> {
+    let Some(raw) = raw.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(DEFAULT_TIMEOUT);
+    };
+    match raw.parse::<u64>() {
+        Ok(secs) if (30..=3600).contains(&secs) => Ok(Duration::from_secs(secs)),
+        _ => bail!(
+            "AIO_LOGIN_TIMEOUT={raw} is not a number of seconds from 30 to 3600 \
+             (600 is 10 minutes)"
+        ),
+    }
 }
 
 fn launch(chrome: &Path, profile: &Path) -> Result<Child> {
@@ -387,6 +400,20 @@ fn pick_chrome(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_login_timeout_is_whole_seconds_or_refused() {
+        assert_eq!(login_timeout(None).unwrap(), DEFAULT_TIMEOUT);
+        assert_eq!(login_timeout(Some(" ")).unwrap(), DEFAULT_TIMEOUT);
+        assert_eq!(
+            login_timeout(Some("600")).unwrap(),
+            Duration::from_secs(600)
+        );
+        for bad in ["10m", "-5", "5", "99999", "abc"] {
+            let e = login_timeout(Some(bad)).unwrap_err().to_string();
+            assert!(e.contains("30 to 3600"), "{bad}: {e}");
+        }
+    }
 
     #[test]
     fn the_browser_profile_is_private_to_its_owner() {

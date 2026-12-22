@@ -141,7 +141,8 @@ With neither flag: login, check, path, logout and doctor are direct mode; otherw
 Messenger session is saved.
 
 Environment: AIO_MODE, AIO_MESSENGER_SESSION (session file, now $(session_file)),
-AIO_CONNECTOR_LOG, AIO_PINS, AIO_CHROME, AIO_NOTIFY, AIO_BELL, AIO_READ_RECEIPTS.
+AIO_CONNECTOR_LOG, AIO_PINS, AIO_CHROME, AIO_LOGIN_TIMEOUT, AIO_NOTIFY, AIO_BELL,
+AIO_READ_RECEIPTS.
 README, section Settings, says what each does.
 EOF
 }

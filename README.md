@@ -98,6 +98,7 @@ Type a message and press Enter to send it. Commands start with `/`; `/help` list
 | `AIO_NOTIFY=1` | Desktop notification naming the chat (not the message) in terminals that take OSC 9: iTerm2, kitty, WezTerm, Ghostty |
 | `AIO_READ_RECEIPTS=0` | Do not mark the chat on screen as read on Messenger |
 | `AIO_CHROME=/path` | Browser used for sign-in |
+| `AIO_LOGIN_TIMEOUT=600` | Seconds `login` waits for you to finish signing in (30 to 3600, default 300) |
 | `AIO_PINS=/path` | Where pinned chats are saved (default `~/.config/aio/pins.json`) |
 | `AIO_MESSENGER_SESSION=/path` | Where the session is saved (default `~/.config/aio/messenger/session.json`) |
 | `AIO_CONNECTOR_LOG=/path` | Where the connector writes its log (default `~/.local/state/aio/messenger-connector.log`) |

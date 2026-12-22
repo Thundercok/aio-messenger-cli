@@ -39,7 +39,13 @@ async fn real_main() -> i32 {
     let mut replace = false;
     while let Some(a) = args.next() {
         match a.as_str() {
-            "--session" => session = args.next().map(PathBuf::from),
+            "--session" => match args.next() {
+                Some(p) if !p.is_empty() && !p.starts_with('-') => session = Some(p.into()),
+                _ => {
+                    eprintln!("--session needs a file path\n\n{USAGE}");
+                    return 64;
+                }
+            },
             "--replace" => replace = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
