@@ -208,8 +208,16 @@ fn run_direct(opts: &work_client::CliOptions) -> io::Result<()> {
             Err(e) => break Err(e),
         }
     };
+    let note = if res.is_ok() {
+        app.quit_note(std::time::Duration::from_secs(3))
+    } else {
+        None
+    };
     // Dropping the app stops the connector (shutdown, then kill after 2 s).
     drop(app);
+    for line in note.iter().flat_map(|n| n.lines()) {
+        eprintln!("messenger-tui: {line}");
+    }
     res
 }
 

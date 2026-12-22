@@ -837,6 +837,17 @@ impl Store {
         })
     }
 
+    /// Our messages not confirmed yet, and those that failed and were not sent again.
+    pub fn unsent(&self) -> (usize, usize) {
+        let failed = self
+            .conversations
+            .values()
+            .flat_map(|c| &c.messages)
+            .filter(|m| m.from_me && matches!(m.delivery, Delivery::Failed(_)))
+            .count();
+        (self.pending_sends.len(), failed)
+    }
+
     /// The newest failed message of ours in `id`, taken out of the view so it can be sent
     /// again.
     pub fn take_last_failed(

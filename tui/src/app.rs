@@ -45,6 +45,33 @@ pub const DIRECT_HELP: [&str; 11] = [
     "AIO_NOTIFY=1 desktop notifications · AIO_BELL=0 no bell · AIO_READ_RECEIPTS=0 (README)",
 ];
 pub const MAX_INLINE_LINES: u16 = 24;
+
+/// What did not go out, for the terminal after quitting.
+pub fn quit_note_text(pending: usize, failed: usize) -> Option<String> {
+    let n = |k: usize| {
+        if k == 1 {
+            "1 message".to_string()
+        } else {
+            format!("{k} messages")
+        }
+    };
+    let mut lines = Vec::new();
+    if pending > 0 {
+        lines.push(format!(
+            "{} not confirmed when you quit: check in Messenger that {} arrived",
+            n(pending),
+            if pending == 1 { "it" } else { "they" }
+        ));
+    }
+    if failed > 0 {
+        lines.push(format!(
+            "{} marked \"not sent\" did not go out, and {} text is not kept",
+            n(failed),
+            if failed == 1 { "its" } else { "their" }
+        ));
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
 /// Shown when an end-to-end encrypted chat is opened; cleared when another chat is.
 const E2EE_STATUS: &str = "End-to-end encrypted: read-only, may look empty";
 const TYPED_QUIT_HINT: &str = "Text is typed: ^C clears it, then ^D quits";
@@ -824,6 +851,22 @@ impl App {
     /// at the newest.
     pub fn new_below(&self) -> bool {
         self.new_below && self.scroll_from_bottom > 0
+    }
+
+    /// On quit: gives messages on their way up to `wait` to be confirmed, then says what did
+    /// not go out, to print once the screen is closed. Nothing in Matrix mode.
+    pub fn quit_note(&mut self, wait: std::time::Duration) -> Option<String> {
+        let unsent = |app: &App| app.direct.as_ref().map_or((0, 0), |d| d.store.unsent());
+        if unsent(self).0 > 0 {
+            eprintln!("messenger-tui: waiting for Messenger to confirm what you sent…");
+        }
+        let deadline = std::time::Instant::now() + wait;
+        while unsent(self).0 > 0 && std::time::Instant::now() < deadline {
+            self.handle_events();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let (pending, failed) = unsent(self);
+        quit_note_text(pending, failed)
     }
 
     pub fn handle_events(&mut self) -> bool {
@@ -2435,6 +2478,14 @@ done
             "no mark_read, react or mute went out"
         );
         let _ = std::fs::remove_file(&log);
+        // This connector never confirms a send: quitting says so instead of staying silent.
+        assert_eq!(app.quit_note(Duration::from_millis(50)), None);
+        app.execute_input("hẹn mai".into(), false);
+        assert_eq!(
+            app.quit_note(Duration::from_millis(100)).as_deref(),
+            Some("1 message not confirmed when you quit: check in Messenger that it arrived")
+        );
+        let _ = std::fs::remove_file(&log);
     }
 
     #[cfg(unix)]
@@ -2550,6 +2601,16 @@ done
             "over SSH"
         );
         assert_eq!(clipboard_command(false, false, false, false), None);
+    }
+
+    #[test]
+    fn quitting_says_which_messages_did_not_go_out() {
+        assert_eq!(quit_note_text(0, 0), None);
+        assert_eq!(
+            quit_note_text(2, 1).unwrap(),
+            "2 messages not confirmed when you quit: check in Messenger that they arrived\n\
+             1 message marked \"not sent\" did not go out, and its text is not kept"
+        );
     }
 
     #[test]
