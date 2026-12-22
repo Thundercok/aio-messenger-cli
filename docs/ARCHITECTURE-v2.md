@@ -1,8 +1,11 @@
 # AIO Messenger v2: Matrix-less architecture
 
-Status as of 2026-12-14: **Phase A done, Phase B started.** The platform-independent core and
-the connector process boundary exist and are tested offline. No direct Messenger connector
-exists yet, nothing has talked to Messenger, and the TUI still runs on the Matrix path.
+Status as of 2026-12-22: **Phases A to C done, D started.** The core, the connector process
+and `--direct` mode exist. The owner's real account has signed in with `--direct login`,
+`check` reports the session active, and `--direct` connects and lists chats. Loading history,
+sending, and everything added since (replies, reactions, edits, mute, read marks…) have only
+been tested offline against fake connectors. Matrix mode is still the default when it is set
+up; direct mode is chosen when it is not and a session is saved.
 
 ## 1. Current architecture (legacy path)
 
@@ -160,10 +163,10 @@ message text.
 
 | Phase | State |
 |---|---|
-| A. Audit, prove direct connectivity | Audit and licence decision done. Connectivity **not proven**: needs a real sign-in by the owner |
-| B. Core and Messenger connector | Done, tested offline (connector 18 tests, TUI 40 tests incl. an end-to-end run against a fake connector process) |
+| A. Audit, prove direct connectivity | Done: the owner signed in, `check` is active, the chat list loads |
+| B. Core and Messenger connector | Done, tested offline (`scripts/check.sh` runs every suite, incl. end-to-end runs against a fake connector process) |
 | C. TUI on the core, `--direct` mode | Done: `./aio-messenger --direct`; verified with strace that it makes no network connection when signed out and never touches port 8008 |
-| D. Real validation and measurements | Not started: needs the owner's account |
+| D. Real validation and measurements | Started: sign-in and chat list seen on the owner's account; history, sending and `/status` numbers not yet |
 | E, F. Default runtime, remove Matrix | Not started; Matrix stays |
 
 ## 6. Security rules for the connector
@@ -174,5 +177,9 @@ message text.
   argument (forbidden here); the Keychain API (e.g. the `security-framework` crate) needs a Mac
   to test. Next step when one is available.
 - Refuse to overwrite an existing signed-in session without an explicit re-login command.
+- Keep every cookie Meta sets or rotates (page, snapshot, gateway, each redirect hop) and save
+  them over the same account only; a session that stops taking rotations gets signed out.
+- Folders made for the session and the sign-in browser profile are `0700`; an existing folder
+  the session is put in keeps its mode.
 - No cookies, tokens or message text in arguments, environment, logs or protocol diagnostics.
 - Distinct states for expired session, checkpoint/interstitial and network failure.

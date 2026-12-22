@@ -6,8 +6,9 @@
 //! Messenger's LightSpeed gateway the answer to a history request arrives as pushes on
 //! the sync stream, not as a reply to the request.
 //!
-//! Not wired into the TUI yet: the Matrix path in `matrix.rs` stays the runtime until a
-//! direct Messenger connector is validated.
+//! Direct mode (`direct.rs`, `--direct`) runs on this store; Matrix mode (`matrix.rs`) does
+//! not use it. Some model fields (the account's platform and name, a failed action's ids)
+//! are carried for connectors and tests without being shown yet, hence the allow below.
 #![allow(dead_code)]
 
 use std::collections::{HashMap, HashSet, VecDeque};
