@@ -130,7 +130,7 @@ Direct mode (Messenger without Matrix):
   $SELF --direct [CHAT]              start the TUI, opening CHAT if given (part of a name)
   $SELF --direct -s [CHAT]           the same, full screen (-l 16: a taller dock, 6-24 lines)
   $SELF --direct doctor              setup and sign-in report for bug reports (no secrets)
-  $SELF --direct logout              delete the saved session
+  $SELF --direct logout              delete the saved session and the sign-in browser profile
   $SELF --direct --help              the TUI's own options and keys
   $SELF --version                    versions, for a bug report
 

@@ -31,7 +31,7 @@ To run it from any folder, link it onto your PATH, for example
 ./aio-messenger --direct login   # opens Chrome: sign in to messenger.com, pass any checks
 ./aio-messenger --direct         # start the TUI (`--direct Lan` opens the first chat named like Lan)
 ./aio-messenger --direct doctor  # toolchain, browser, session, sign-in check, log summary
-./aio-messenger --direct logout  # delete the saved session
+./aio-messenger --direct logout  # delete the saved session and the sign-in browser profile
 ./aio-messenger --help           # every command and setting, without building anything
 ```
 

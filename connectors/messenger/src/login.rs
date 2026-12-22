@@ -300,6 +300,20 @@ fn to_jar(cookies: &[Value]) -> Result<Jar> {
     Jar::from_json(&Value::Array(kept).to_string()).context("building the cookie jar")
 }
 
+/// Deletes the sign-in browser profile, which stays signed in to Facebook and Messenger
+/// after `login`. `Ok(false)`: there was none.
+pub fn forget_profile() -> Result<bool> {
+    remove_profile(&profile_dir()?)
+}
+
+fn remove_profile(dir: &Path) -> Result<bool> {
+    match fs::remove_dir_all(dir) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e).with_context(|| format!("removing {}", dir.display())),
+    }
+}
+
 /// The browser profile holds a signed-in Facebook and Messenger login: only its owner may
 /// open it. Folders made here are 0700, and a profile left by an older version is narrowed.
 fn make_private_dir(dir: &Path) -> std::io::Result<()> {
@@ -413,6 +427,18 @@ mod tests {
             let e = login_timeout(Some(bad)).unwrap_err().to_string();
             assert!(e.contains("30 to 3600"), "{bad}: {e}");
         }
+    }
+
+    #[test]
+    fn the_browser_profile_can_be_removed_once() {
+        let base = std::env::temp_dir().join(format!("aio-rmprofile-{}", std::process::id()));
+        let profile = base.join("chrome-profile");
+        fs::create_dir_all(profile.join("Default")).unwrap();
+        fs::write(profile.join("Default/Cookies"), b"x").unwrap();
+        assert!(remove_profile(&profile).unwrap());
+        assert!(!profile.exists());
+        assert!(!remove_profile(&profile).unwrap());
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

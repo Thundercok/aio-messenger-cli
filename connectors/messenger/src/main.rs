@@ -19,8 +19,8 @@ commands:
   run               speak the AIO connector protocol on stdin/stdout (AIO starts this)
   login [--replace] open Chrome, sign in by hand, save the session
   check             report whether the saved session is signed in
-  logout            delete the saved session (Meta keeps the login listed until you
-                    log it out in its own settings)
+  logout            delete the saved session and the sign-in browser profile (Meta keeps
+                    the login listed until you log it out in its own settings)
   path              print where the session is kept
   browser           print the browser login would open, or why none was found
 
@@ -80,24 +80,7 @@ async fn real_main() -> i32 {
             }
         },
         Some("check") => check(&path).await,
-        Some("logout") => match session::forget(&path) {
-            Ok(true) => {
-                println!(
-                    "removed {}; Meta still lists this login until you log it out in its own \
-                     security settings (the list of devices you're logged in on)",
-                    path.display()
-                );
-                0
-            }
-            Ok(false) => {
-                println!("no saved session at {}", path.display());
-                0
-            }
-            Err(e) => {
-                eprintln!("{e}");
-                1
-            }
-        },
+        Some("logout") => logout(&path),
         Some("browser") => match login::find_chrome() {
             Ok(p) => {
                 println!("{}", p.display());
@@ -117,6 +100,35 @@ async fn real_main() -> i32 {
             64
         }
     }
+}
+
+/// Deletes the session and the sign-in browser profile, which stays signed in to Facebook
+/// after `login` (deleting the session alone left that login on disk).
+fn logout(path: &std::path::Path) -> i32 {
+    let mut code = 0;
+    match session::forget(path) {
+        Ok(true) => println!("removed the session {}", path.display()),
+        Ok(false) => println!("no saved session at {}", path.display()),
+        Err(e) => {
+            eprintln!("{e}");
+            code = 1;
+        }
+    }
+    match login::forget_profile() {
+        Ok(true) => {
+            println!("removed the sign-in browser profile, with any Facebook login it kept")
+        }
+        Ok(false) => {}
+        Err(e) => {
+            eprintln!("the sign-in browser profile was not removed: {e:#}");
+            code = 1;
+        }
+    }
+    println!(
+        "Meta still lists this login until you log it out in its own security settings (the \
+         list of devices you're logged in on)"
+    );
+    code
 }
 
 async fn check(path: &std::path::Path) -> i32 {
