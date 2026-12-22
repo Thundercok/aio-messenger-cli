@@ -76,7 +76,7 @@ direct_doctor() {
   echo "connector: $bin ($("$bin" --version 2>/dev/null || echo 'not runnable'))"
   sf=$(session_file)
   if ! "$bin" --version >/dev/null 2>&1; then
-    verdict="the connector is not built; run $SELF --direct to see the build error"
+    verdict="the connector is not built: see the build error above (or run $SELF --direct)"
   fi
   # login needs a browser; say which one before anyone tries.
   local browser=""
@@ -208,8 +208,13 @@ if [[ "$mode" == direct ]]; then
   CONNECTOR_BIN="$CONNECTOR_DIR/target/release/aio-messenger-connector"
   # The connector pins its protocol crate by git revision; git's own client fetches it.
   export CARGO_NET_GIT_FETCH_WITH_CLI=true
-  check_connector_rust
-  ensure_built "$CONNECTOR_BIN" "$CONNECTOR_DIR/Cargo.toml"
+  if [[ "${1:-}" == doctor ]]; then
+    # A failed build is what doctor is for: show the error, then still give the report.
+    ( check_connector_rust && ensure_built "$CONNECTOR_BIN" "$CONNECTOR_DIR/Cargo.toml" ) || true
+  else
+    check_connector_rust
+    ensure_built "$CONNECTOR_BIN" "$CONNECTOR_DIR/Cargo.toml"
+  fi
   case "${1:-}" in
     login)
       # Build the TUI now as well, so the first start after signing in does not wait on it.

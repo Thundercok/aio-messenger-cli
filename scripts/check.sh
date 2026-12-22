@@ -40,6 +40,13 @@ if command -v zsh >/dev/null 2>&1; then
   mkdir "$tmp/bin" && printf '#!/bin/sh\n' >"$tmp/bin/chromium" && chmod +x "$tmp/bin/chromium"
   PATH="$tmp/bin:$PATH" AIO_MESSENGER_SESSION="$tmp/session.json" AIO_CONNECTOR_LOG="$tmp/connector.log" \
     zsh "$ROOT/aio-messenger" --direct doctor 2>/dev/null | grep -q "^browser:   $tmp/bin/chromium (for login)"
+  # A build that fails still ends in a verdict: doctor is what a failed build needs.
+  printf '#!/bin/sh\necho "error: fake build failure" >&2\nexit 101\n' >"$tmp/bin/cargo" && chmod +x "$tmp/bin/cargo"
+  out=$(PATH="$tmp/bin:$PATH" AIO_MESSENGER_SESSION="$tmp/session.json" AIO_CONNECTOR_LOG="$tmp/connector.log" \
+    zsh "$ROOT/aio-messenger" --direct doctor 2>&1) || { echo "doctor failed after a failed build: $out"; exit 1; }
+  printf '%s\n' "$out" | grep -q 'fake build failure'
+  printf '%s\n' "$out" | grep -q '^result:    '
+  rm "$tmp/bin/cargo"
   # Once built, starting prints nothing of cargo's (it would sit above the docked TUI).
   out=$(AIO_MESSENGER_SESSION="$tmp/session.json" zsh "$ROOT/aio-messenger" --direct path 2>&1)
   [ "$out" = "$tmp/session.json" ] || { echo "launcher printed: $out"; exit 1; }
