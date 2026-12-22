@@ -22,6 +22,7 @@ commands:
   logout            delete the saved session (Meta keeps the login listed until you
                     log it out in its own settings)
   path              print where the session is kept
+  browser           print the browser login would open, or why none was found
 
 The session file defaults to $AIO_MESSENGER_SESSION, else
 $XDG_CONFIG_HOME/aio/messenger/session.json (~/.config/... without XDG_CONFIG_HOME).";
@@ -84,6 +85,16 @@ async fn real_main() -> i32 {
             }
             Err(e) => {
                 eprintln!("{e}");
+                1
+            }
+        },
+        Some("browser") => match login::find_chrome() {
+            Ok(p) => {
+                println!("{}", p.display());
+                0
+            }
+            Err(e) => {
+                eprintln!("{e:#}");
                 1
             }
         },

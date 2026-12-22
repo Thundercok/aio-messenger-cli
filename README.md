@@ -25,7 +25,7 @@ cd aio-messenger-cli
 ```sh
 ./aio-messenger --direct login   # opens Chrome: sign in to messenger.com, pass any checks
 ./aio-messenger --direct         # start the TUI (`--direct Lan` opens the first chat named like Lan)
-./aio-messenger --direct doctor  # toolchain, session, sign-in check, log summary
+./aio-messenger --direct doctor  # toolchain, browser, session, sign-in check, log summary
 ./aio-messenger --direct logout  # delete the saved session
 ./aio-messenger --help           # every command and setting, without building anything
 ```

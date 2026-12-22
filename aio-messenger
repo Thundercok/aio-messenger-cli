@@ -65,6 +65,15 @@ direct_doctor() {
   if ! "$bin" --version >/dev/null 2>&1; then
     verdict="the connector is not built; run $SELF --direct to see the build error"
   fi
+  # login needs a browser; say which one before anyone tries.
+  local browser=""
+  if [[ -n "${verdict:-}" ]]; then
+    echo "browser:   not checked"
+  elif browser=$("$bin" browser 2>&1); then
+    echo "browser:   $browser (for login)"
+  else
+    echo "browser:   none: $browser"
+  fi
   if [[ -f "$sf" ]]; then
     # GNU stat first: BSD stat rejects -c, while GNU stat -f means "file system".
     perms=$(stat -c %a "$sf" 2>/dev/null || stat -f %Lp "$sf" 2>/dev/null || echo '?')
@@ -79,6 +88,9 @@ direct_doctor() {
     fi
   else
     echo "session:   none at $sf"
+    if [[ "$browser" != /* ]]; then
+      : ${verdict:="not signed in yet, and login needs a browser first (see browser: above)"}
+    fi
     : ${verdict:="not signed in yet; sign in with: $SELF --direct login"}
   fi
   log=$(connector_log)
@@ -144,7 +156,7 @@ case "${1:-}" in
   --direct) mode=direct; shift ;;
   --matrix) mode=matrix; shift ;;
   # Only direct mode has these; without the flag they would open a chat named "login".
-  login|check|path|logout|doctor) mode=direct ;;
+  login|check|path|logout|doctor|browser) mode=direct ;;
 esac
 if [[ -z "$mode" ]]; then
   case "${AIO_MODE:-}" in
@@ -174,7 +186,7 @@ if [[ "$mode" == direct ]]; then
       ensure_built "$TUI_BIN" "$ROOT/tui/Cargo.toml"
       exec "$CONNECTOR_BIN" "$@"
       ;;
-    check|path|logout)
+    check|path|logout|browser)
       exec "$CONNECTOR_BIN" "$@"
       ;;
     doctor)
