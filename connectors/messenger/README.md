@@ -47,10 +47,11 @@ pulling changes the next start picks them up; a build with nothing to do takes a
 ```
 
 `login` opens Google Chrome (or `$AIO_CHROME`) on messenger.com with its own profile under
-`$XDG_DATA_HOME/aio/messenger/chrome-profile`. You sign in yourself, including any two-factor
+`$XDG_DATA_HOME/aio/messenger/chrome-profile` (mode `0700`; it stays signed in to Facebook, and
+`logout` deletes it with the session). You sign in yourself, including any two-factor
 step or security check; nothing is typed or clicked for you. When the browser holds a signed-in
 session, the command reads the cookies over Chrome's DevTools protocol, saves them and prints
-only the account id and the file path. It gives up after `$AIO_LOGIN_TIMEOUT` seconds (300).
+only the account id and the file path. It gives up after `$AIO_LOGIN_TIMEOUT` seconds (30 to 3600, default 300).
 
 It never asks for a password or for cookies in the terminal, and takes no secret as an argument.
 
@@ -59,11 +60,11 @@ It never asks for a password or for cookies in the terminal, and takes no secret
 - File: `$AIO_MESSENGER_SESSION`, else `$XDG_CONFIG_HOME/aio/messenger/session.json`, else
   `~/.config/aio/messenger/session.json`. `aio-messenger-connector path` prints it.
 - Written atomically: a temporary file created with mode `0600`, fsynced, renamed, and the
-  directory (mode `0700`) fsynced.
+  directory fsynced. Folders made for it are `0700`; a folder that already exists keeps its mode.
 - `login` refuses to replace an existing session without `--replace`.
 - `run` refuses a session file readable by group or others, and says which `chmod` fixes it.
-- Cookies Messenger rotates while running are saved back only if the file still belongs to
-  the same account.
+- Cookies Meta sets or rotates (the page, the snapshots, the gateway, every redirect on the
+  way, and `check`) are saved back only if the file still belongs to the same account.
 - **macOS Keychain: not implemented.** The `security` command line tool would put the secret in
   its arguments, which the security rules forbid, and the Keychain API could not be tested
   here (no macOS). The file is the only storage for now.
