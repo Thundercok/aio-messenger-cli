@@ -57,7 +57,7 @@ Type a message and press Enter to send it. Commands start with `/`; `/help` list
 - In a group, `@name` tags a member (a whole name, or one word that only one member's name has, like `@lan`); Tab after `@` and a few letters completes the name. Not yet tried on a real account.
 - `/delete [N]` (typed twice within 10 s) removes the newest (or N-th newest) message from your view only; the others keep it. Not yet tried on a real account.
 - `/o` and `/s` open or save the newest attachment of any kind (`/o 2` for the one before) to `~/Downloads/messenger`; each attachment shows its number. `/o` plays a voice message in your default player. On macOS, pictures also show a small preview (made with `sips`).
-- `/link [N]` opens the newest (or N-th newest) link in the chat; `/copy [N]` copies a message's text through the terminal (OSC 52).
+- `/link [N]` opens the newest (or N-th newest) link in the chat; `/copy [N]` copies a message's text: with pbcopy on macOS, wl-copy or xclip on a Linux desktop, and through the terminal (OSC 52) over SSH.
 - `/find TEXT` looks through the loaded messages of the chat, ignoring case, and shows how far back each match is, for `/copy N` or `/react 👍 N`.
 - Searching (`/find`, the chat picker, `--direct NAME`, Tab after `@`) ignores Vietnamese marks you leave out: `lan` finds Lan and Lân, `lân` finds only Lân.
 - `/mute` silences the chat until you `/unmute` it; `/mute 15m`, `/mute 8h` or `/mute 1d` for a while. It changes the setting on Messenger too (not yet tried on a real account).
