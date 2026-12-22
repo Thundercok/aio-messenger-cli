@@ -788,10 +788,17 @@ pub fn spawn_fetch_media(
                 let raw_name = if ev.body.is_empty() {
                     format!("{mid}.bin")
                 } else {
-                    ev.body.replace('/', "_")
+                    ev.body.clone()
                 };
-                let dest = dir.join(raw_name);
-                if let Err(e) = fs::write(&dest, bytes) {
+                // The name comes from the sender: it must not leave the folder (".."), hide
+                // itself (".x") or replace a file already saved there.
+                let dest = crate::direct::media_file_name(&dir, &raw_name);
+                let written = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&dest)
+                    .and_then(|mut f| std::io::Write::write_all(&mut f, &bytes));
+                if let Err(e) = written {
                     let _ = tx.send(UiEvent::Error(format!("write: {e}")));
                     return;
                 }
