@@ -156,7 +156,16 @@ pub fn save_pins(path: &std::path::Path, pins: &HashSet<String>) -> io::Result<(
         std::fs::create_dir_all(dir)?;
     }
     let json = serde_json::to_string(&ids).map_err(io::Error::other)?;
-    std::fs::write(path, json)
+    // Written beside it and renamed over it: a crash mid-write used to leave a cut file,
+    // which loads as no pins at all.
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".tmp-{}", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    let written = std::fs::write(&tmp, json).and_then(|()| std::fs::rename(&tmp, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
 }
 
 /// Keeps one previous log (`<name>.1`) once the log passes `max` bytes.
@@ -1073,6 +1082,21 @@ pub fn fetch_media(url: &str, name: &str) -> Result<PathBuf, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pins_are_replaced_whole_and_leave_nothing_beside_them() {
+        let dir = std::env::temp_dir().join(format!("aio-pins-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("cfg/pins.json");
+        let pins: HashSet<String> = ["2".to_string(), "1".to_string()].into();
+        save_pins(&path, &pins).unwrap();
+        save_pins(&path, &pins).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"["1","2"]"#);
+        assert_eq!(load_pins(&path), pins);
+        let names: Vec<_> = std::fs::read_dir(dir.join("cfg")).unwrap().collect();
+        assert_eq!(names.len(), 1, "{names:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn links_are_found_without_the_sentence_around_them() {
         assert_eq!(
