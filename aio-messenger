@@ -121,6 +121,7 @@ usage: $SELF [--direct | --matrix] [command]
 Direct mode (Messenger without Matrix):
   $SELF --direct login [--replace]   sign in (opens Chrome) and save the session
   $SELF --direct [CHAT]              start the TUI, opening CHAT if given (part of a name)
+  $SELF --direct -s [CHAT]           the same, full screen (-l 16: a taller dock, 6-24 lines)
   $SELF --direct doctor              setup and sign-in report for bug reports (no secrets)
   $SELF --direct logout              delete the saved session
   $SELF --direct --help              the TUI's own options and keys
