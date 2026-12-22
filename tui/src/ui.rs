@@ -1619,6 +1619,14 @@ mod tests {
     }
 
     #[test]
+    fn help_names_the_keys_people_need_daily() {
+        let help = crate::app::DIRECT_HELP.join("\n");
+        for key in ["^U next unread", "PgUp/PgDn scroll", "^O pick a chat", "^J"] {
+            assert!(help.contains(key), "{key}");
+        }
+    }
+
+    #[test]
     fn cut_off_help_in_full_screen_does_not_point_to_full_screen() {
         let session = std::sync::Arc::new(SessionContext::new(
             DEFAULT_HOMESERVER.into(),
