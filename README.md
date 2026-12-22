@@ -10,6 +10,8 @@ You need:
   (`connectors/messenger/rust-toolchain.toml`) and rustup fetches it by itself; a plain `rustc`
   older than 1.100 is refused with a message.
 - **git** (Cargo fetches one dependency by git revision).
+- **A C compiler**, which Rust links with and two dependencies build with: on macOS
+  `xcode-select --install` (it brings git too); on Debian or Ubuntu `sudo apt install build-essential`.
 - **Google Chrome or Chromium** for signing in. Another Chromium-based browser works through
   `AIO_CHROME=/path/to/browser`.
 - **zsh** to run the `./aio-messenger` launcher (macOS has it; on Linux install `zsh`).
