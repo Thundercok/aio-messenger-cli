@@ -126,7 +126,7 @@ fn launch(chrome: &Path, profile: &Path) -> Result<Child> {
 }
 
 async fn capture(profile: &Path) -> Result<Jar> {
-    let (port, path) = wait_for_devtools(&profile.join("DevToolsActivePort"))?;
+    let (port, path) = wait_for_devtools(&profile.join("DevToolsActivePort")).await?;
     let mut ws = connect(port, &path).await?;
     let result = poll(&mut ws).await;
     let _ = ws
@@ -176,7 +176,7 @@ fn accepted(state: PageState, has_config: bool) -> bool {
     state == PageState::Active || (state == PageState::Unknown && has_config)
 }
 
-fn wait_for_devtools(port_file: &Path) -> Result<(u16, String)> {
+async fn wait_for_devtools(port_file: &Path) -> Result<(u16, String)> {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         if let Ok(contents) = fs::read_to_string(port_file) {
@@ -190,7 +190,7 @@ fn wait_for_devtools(port_file: &Path) -> Result<(u16, String)> {
         if Instant::now() >= deadline {
             bail!("Chrome did not open a DevTools port");
         }
-        std::thread::sleep(Duration::from_millis(100));
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 

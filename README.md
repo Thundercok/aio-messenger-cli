@@ -101,6 +101,7 @@ Type a message and press Enter to send it. Commands start with `/`; `/help` list
 | `AIO_LOGIN_TIMEOUT=600` | Seconds `login` waits for you to finish signing in (30 to 3600, default 300) |
 | `AIO_PINS=/path` | Where pinned chats are saved (default `~/.config/aio/pins.json`) |
 | `AIO_MESSENGER_SESSION=/path` | Where the session is saved (default `~/.config/aio/messenger/session.json`) |
+| `AIO_MESSENGER_CONNECTOR=/path` | Connector program the TUI starts (the launcher sets it to the one it built) |
 | `AIO_CONNECTOR_LOG=/path` | Where the connector writes its log (default `~/.local/state/aio/messenger-connector.log`) |
 
 On/off settings (`AIO_BELL`, `AIO_NOTIFY`, `AIO_READ_RECEIPTS`) take `1`/`0`, `true`/`false`,
