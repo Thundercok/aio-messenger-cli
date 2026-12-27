@@ -600,6 +600,17 @@ fn run_inline_chat_picker(app: &mut App) -> io::Result<Option<usize>> {
 
         if event::poll(Duration::from_millis(80))? {
             let ev = event::read()?;
+            // As in the docked view: after a resize, draw the picker afresh at the cursor.
+            if let Event::Resize(_, _) = ev {
+                picker.clear()?;
+                picker = Terminal::with_options(
+                    CrosstermBackend::new(io::stdout()),
+                    TerminalOptions {
+                        viewport: Viewport::Inline(app.inline_lines),
+                    },
+                )?;
+                continue;
+            }
             if let Event::Paste(text) = &ev {
                 let flat = text.replace(['\r', '\n'], " ");
                 app.filter.push_str(flat.trim());
