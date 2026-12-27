@@ -1059,6 +1059,50 @@ pub fn media_file_name(dir: &std::path::Path, name: &str) -> PathBuf {
     path
 }
 
+/// Kinds of file that run something when opened with `open` or `xdg-open`, rather than
+/// show it: a `.command` or `.terminal` file runs commands in Terminal, an app or installer
+/// starts, a script or `.desktop` entry may execute. An attachment's name is the sender's
+/// choice, so `/o` saves these and leaves opening them to the reader.
+const RUNS_WHEN_OPENED: [&str; 31] = [
+    "app",
+    "applescript",
+    "appimage",
+    "bash",
+    "bat",
+    "bin",
+    "cmd",
+    "command",
+    "csh",
+    "desktop",
+    "exe",
+    "fileloc",
+    "inetloc",
+    "jar",
+    "js",
+    "jse",
+    "ksh",
+    "mpkg",
+    "msi",
+    "pkg",
+    "pl",
+    "ps1",
+    "py",
+    "rb",
+    "run",
+    "scpt",
+    "sh",
+    "terminal",
+    "tool",
+    "workflow",
+    "zsh",
+];
+
+pub fn runs_when_opened(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| RUNS_WHEN_OPENED.contains(&e.to_ascii_lowercase().as_str()))
+}
+
 /// The HTTP client for attachment links: through HTTPS_PROXY / ALL_PROXY when set, as the
 /// connector's own requests go (it reached Messenger while downloads failed to connect), and
 /// never redirected to plain http.
@@ -1143,6 +1187,30 @@ mod tests {
             first.starts_with("CONNECT cdn.example.invalid:443"),
             "{first}"
         );
+    }
+
+    #[test]
+    fn files_that_would_run_are_not_opened() {
+        for name in [
+            "x.command",
+            "Invoice.PDF.terminal",
+            "a.app",
+            "setup.PKG",
+            "r.sh",
+            "d.desktop",
+        ] {
+            assert!(runs_when_opened(std::path::Path::new(name)), "{name}");
+        }
+        for name in [
+            "photo.jpg",
+            "voice.m4a",
+            "doc.pdf",
+            "notes",
+            "sheet.xlsx",
+            "a.command.txt",
+        ] {
+            assert!(!runs_when_opened(std::path::Path::new(name)), "{name}");
+        }
     }
 
     #[test]

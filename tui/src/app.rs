@@ -1017,6 +1017,11 @@ impl App {
                         let tx = self.tx.clone();
                         std::thread::spawn(move || {
                             let msg = match direct::fetch_media(&url, &name) {
+                                Ok(path) if open && direct::runs_when_opened(&path) => format!(
+                                    "Saved {}, not opened: this kind of file runs a program; \
+                                     open it yourself only if you trust the sender",
+                                    path.display()
+                                ),
                                 Ok(path) => {
                                     if open {
                                         open_path(&path);
