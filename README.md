@@ -86,6 +86,7 @@ Type a message and press Enter to send it. Commands start with `/`; `/help` list
 - To start full screen, run `./aio-messenger --direct -s`; `-l 16` starts with a taller dock
   (6 to 24 lines). Inside the app, `/lines 16`, `/tall` and `/short` change the dock height until
   you quit.
+- ^Z (both views) suspends the app back to your shell like any other program; `fg` returns.
 - With text typed, ^C clears it instead of quitting, and ^D does not quit. Text you have not sent
   stays with its chat when you switch, until you quit.
 

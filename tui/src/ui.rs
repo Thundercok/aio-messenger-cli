@@ -757,6 +757,28 @@ impl Drop for TermRestore {
     }
 }
 
+/// ^Z: give the terminal back and stop, as a shell job does, until `fg`. Raw mode turns ^Z
+/// into a key, so it did nothing. The whole process group stops, the connector included,
+/// so the shell sees the job as stopped; on `fg` the terminal is set up again.
+fn suspend_to_shell(alt_screen: bool) -> io::Result<()> {
+    let mut out = io::stdout();
+    execute!(out, DisableBracketedPaste, DisableFocusChange)?;
+    if alt_screen {
+        execute!(out, LeaveAlternateScreen)?;
+    }
+    execute!(out, crossterm::cursor::Show)?;
+    disable_raw_mode()?;
+    // `kill -TSTP 0`: every process of this group (the kill itself too). Returns after `fg`.
+    let _ = std::process::Command::new("kill")
+        .args(["-TSTP", "0"])
+        .status();
+    enable_raw_mode()?;
+    if alt_screen {
+        execute!(out, EnterAlternateScreen)?;
+    }
+    execute!(out, EnableBracketedPaste, EnableFocusChange)
+}
+
 pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
     enable_raw_mode()?;
     let mut restore = TermRestore::new(false);
@@ -923,6 +945,12 @@ pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
                 let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
                 if key.code == KeyCode::Char('f') && ctrl {
                     break UiExit::SwitchMode;
+                }
+                if key.code == KeyCode::Char('z') && ctrl {
+                    terminal.clear()?;
+                    suspend_to_shell(false)?;
+                    terminal = new_inline_terminal(app.inline_lines)?;
+                    continue;
                 }
                 if let KeyCode::Char(c @ ('c' | 'd')) = key.code {
                     if ctrl {
@@ -1461,6 +1489,11 @@ pub fn run_fullscreen(app: &mut App) -> io::Result<UiExit> {
                     if app.quit_requested('c') {
                         break UiExit::Quit;
                     }
+                    continue;
+                }
+                if key.code == KeyCode::Char('z') && ctrl {
+                    suspend_to_shell(true)?;
+                    terminal.clear()?;
                     continue;
                 }
                 if key.code == KeyCode::Char('f') && ctrl {
