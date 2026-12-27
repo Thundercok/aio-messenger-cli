@@ -172,14 +172,53 @@ esac
 export NO_PROXY="127.0.0.1,localhost"
 export no_proxy="127.0.0.1,localhost"
 
+# Pids of this user's processes whose command line holds $1 as plain text (no pattern):
+# `pkill -f mautrix-meta` also matched bridges and Synapses started from other folders.
+own_pids() {
+  local needle="$1" me pid uid cmd
+  me=$(id -u)
+  ps -axo pid=,uid=,command= 2>/dev/null | while read -r pid uid cmd; do
+    if [[ "$uid" == "$me" && "$pid" != "$$" && "$cmd" == *"$needle"* ]]; then
+      print -r -- "$pid"
+    fi
+  done
+  return 0
+}
+
+# --stop: only what this checkout's launcher starts, each found by the absolute path it was
+# started with (the same command lines below), asked to stop, then given up to 5 s.
+stop_services() {
+  local -a names needles pids
+  local i p left=()
+  names=(Synapse mautrix-meta mautrix-imessage mautrix-zalo "Zalo sidecar")
+  needles=("$BRIDGE/synapse/homeserver.yaml" "$BRIDGE/bin/mautrix-meta" \
+    "$BRIDGE/bin/mautrix-imessage" "$BRIDGE/bin/mautrix-zalo" "$BRIDGE/zalo/sidecar/server.js")
+  for i in {1..${#names}}; do
+    pids=(${(f)"$(own_pids "${needles[$i]}")"})
+    if (( ${#pids} )); then
+      kill "${pids[@]}" 2>/dev/null || true
+      echo "stopping ${names[$i]} (pid ${pids[*]})"
+    fi
+  done
+  for _ in {1..50}; do
+    left=()
+    for i in {1..${#needles}}; do
+      pids=(${(f)"$(own_pids "${needles[$i]}")"})
+      (( ${#pids} )) && left+=("${names[$i]} (pid ${pids[*]})")
+    done
+    (( ${#left} )) || break
+    sleep 0.1
+  done
+  if (( ${#left} )); then
+    echo "still running after 5 s: ${(j:, :)left}; stop them with kill -9 PID" >&2
+    return 1
+  fi
+  echo "stopped (only services started from $ROOT)"
+}
+
 if [[ "${1:-}" == "--stop" ]]; then
-  pkill -f "mautrix-meta -c" 2>/dev/null || true
-  pkill -f "mautrix-imessage -c" 2>/dev/null || true
-  pkill -f "mautrix-zalo -c" 2>/dev/null || true
-  pkill -f "bridge/zalo/sidecar/server.js" 2>/dev/null || true
-  pkill -f "synapse.app.homeserver" 2>/dev/null || true
-  echo "stopped"
-  exit 0
+  stop_services
+  exit $?
 fi
 
 # Mode: --direct or --matrix first, else $AIO_MODE (direct|matrix), else Matrix when its

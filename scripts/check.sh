@@ -57,6 +57,25 @@ if command -v zsh >/dev/null 2>&1; then
   out=$(AIO_MESSENGER_SESSION="$tmp/session.json" AIO_MODE=matrix zsh "$ROOT/aio-messenger" path 2>&1)
   [ "$out" = "$tmp/session.json" ] || { echo "launcher path with a session printed: $out"; exit 1; }
   rm -rf "$tmp"
+  # --stop stops only what this checkout started: a bridge from another folder keeps running.
+  if command -v bash >/dev/null 2>&1; then
+    tmp=$(mktemp -d)
+    mkdir "$tmp/co" && cp "$ROOT/aio-messenger" "$tmp/co/"
+    ours="$tmp/co/bridge/bin/mautrix-meta -c $tmp/co/bridge/meta/config.yaml"
+    theirs="$tmp/elsewhere/bridge/bin/mautrix-meta -c config.yaml"
+    for c in "$ours" "$theirs" "python -m synapse.app.homeserver -c $tmp/co/bridge/synapse/homeserver.yaml"; do
+      (nohup bash -c "exec -a '$c' sleep 60" >/dev/null 2>&1 &)
+    done
+    sleep 0.5
+    out=$(zsh "$tmp/co/aio-messenger" --stop 2>&1) || { echo "--stop failed: $out"; exit 1; }
+    running() { ps -axo command= | grep -F -- "$1" | grep -qv grep; }
+    if running "$ours" || running "synapse.app.homeserver -c $tmp/co/"; then
+      echo "--stop left this checkout's services running: $out"; exit 1
+    fi
+    running "$theirs" || { echo "--stop killed a bridge from another folder: $out"; exit 1; }
+    pkill -f "$tmp/elsewhere" 2>/dev/null || true
+    rm -rf "$tmp"
+  fi
 else
   echo "skipped: zsh not found"
 fi
