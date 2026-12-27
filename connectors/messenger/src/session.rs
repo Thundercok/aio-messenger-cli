@@ -148,6 +148,14 @@ pub fn forget(path: &Path) -> Result<bool, SessionError> {
     }
 }
 
+/// The saved cookies, when another process wrote newer ones for this same account since this
+/// session was loaded: a second AIO that took a rotation, or `login --replace` while AIO ran.
+/// Meta may already have retired the cookies held here.
+pub fn newer_on_disk(session: &Session) -> Option<Jar> {
+    let disk = load(&session.path).ok()?;
+    (disk.account == session.account && disk.jar != session.jar).then_some(disk.jar)
+}
+
 /// Saves cookies Meta rotated during a connection, only over the same account.
 pub fn save_rotation(session: &Session) -> Result<(), SessionError> {
     let on_disk = fs::read_to_string(&session.path)
@@ -244,6 +252,28 @@ mod tests {
         assert_eq!(load(&path).unwrap().account, "200");
         // No temporary files left behind.
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn newer_cookies_on_disk_are_found_only_for_the_same_account() {
+        let dir = tempdir("newer");
+        let path = dir.join("session.json");
+        save_login(&path, &jar("100", "a"), false).unwrap();
+        let held = load(&path).unwrap();
+        assert!(
+            newer_on_disk(&held).is_none(),
+            "same cookies: nothing newer"
+        );
+        save_login(&path, &jar("100", "b"), true).unwrap();
+        assert_eq!(newer_on_disk(&held).unwrap().get("xs"), Some("b"));
+        save_login(&path, &jar("200", "c"), true).unwrap();
+        assert!(
+            newer_on_disk(&held).is_none(),
+            "another account is never taken"
+        );
+        forget(&path).unwrap();
+        assert!(newer_on_disk(&held).is_none());
         fs::remove_dir_all(dir).unwrap();
     }
 

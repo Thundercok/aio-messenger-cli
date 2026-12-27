@@ -226,6 +226,9 @@ async fn supervise(mut session: Session, io: &mut Io) -> i32 {
                         io.status(WireStatus::Disconnected, 0, None);
                         return 0;
                     }
+                    Exit::AuthExpired if adopt_newer(&mut session) => {
+                        attempt = attempt_after_loss(attempt, up_since.elapsed());
+                    }
                     Exit::AuthExpired => {
                         io.status(
                             WireStatus::AuthExpired,
@@ -271,13 +274,38 @@ async fn supervise(mut session: Session, io: &mut Io) -> i32 {
 /// Opens a connection, then saves whatever cookies Meta rotated on the way (page, snapshots
 /// and gateway alike), also when the attempt failed for a transient reason: the rotated
 /// ones may be the only valid ones now. Not after a sign-out, which may only have deleted.
+/// Takes newer cookies another process saved for this account, so a sign-out caused only by
+/// holding retired cookies reconnects instead of asking for a new login.
+fn adopt_newer(session: &mut Session) -> bool {
+    match session::newer_on_disk(session) {
+        Some(jar) => {
+            diag!(
+                "signed out with the cookies held; the session file has newer ones, reconnecting"
+            );
+            session.jar = jar;
+            true
+        }
+        None => false,
+    }
+}
+
 async fn connect(
     web: &Web,
     session: &mut Session,
     engine: &mut Engine,
 ) -> Result<Socket, ConnectError> {
-    let before = session.jar.to_json();
-    let result = open(web, session, engine).await;
+    let mut before = session.jar.to_json();
+    let mut result = open(web, session, engine).await;
+    if matches!(
+        result,
+        Err(ConnectError::NeedsUser(WireStatus::AuthExpired, _))
+    ) && let Some(jar) = session::newer_on_disk(session)
+    {
+        diag!("signed out with the cookies held; the session file has newer ones, trying those");
+        session.jar = jar;
+        before = session.jar.to_json();
+        result = open(web, session, engine).await;
+    }
     if !matches!(result, Err(ConnectError::NeedsUser(..))) && session.jar.to_json() != before {
         match session::save_rotation(session) {
             Ok(()) => diag!("saved rotated cookies"),
