@@ -891,6 +891,14 @@ pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
             match ev {
                 Event::FocusGained => app.focused = true,
                 Event::FocusLost => app.focused = false,
+                // The docked view is drawn where it started: after a resize the terminal has
+                // moved or reflowed those lines, and drawing there again left copies of the
+                // header and input in the scrollback. Start it afresh at the cursor instead.
+                Event::Resize(_, _) => {
+                    terminal.clear()?;
+                    terminal = new_inline_terminal(app.inline_lines)?;
+                    continue;
+                }
                 _ => {}
             }
             if let Event::Paste(text) = &ev {
