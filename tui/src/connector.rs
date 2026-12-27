@@ -556,7 +556,9 @@ pub struct Decoder {
 
 impl Decoder {
     pub fn decode(&mut self, line: &str) -> Result<HostEvent, String> {
-        let raw: serde_json::Value = serde_json::from_str(line).map_err(|e| e.to_string())?;
+        let mut raw: serde_json::Value = serde_json::from_str(line).map_err(|e| e.to_string())?;
+        // Everything a connector relays (texts, names, titles, errors) came from the network.
+        crate::aio_core::make_terminal_safe(&mut raw);
         let v = raw.get("v").and_then(|v| v.as_u64()).unwrap_or(0);
         if v != u64::from(PROTOCOL_VERSION) {
             return Err(format!("protocol version {v}, expected {PROTOCOL_VERSION}"));

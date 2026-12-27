@@ -554,7 +554,10 @@ impl SessionContext {
             .timeout(Duration::from_secs(30))
             .call()
             .map_err(|e| e.to_string())?;
-        resp.into_json::<Value>().map_err(|e| e.to_string())
+        let mut v = resp.into_json::<Value>().map_err(|e| e.to_string())?;
+        // Messages, names and room titles from Matrix go to the terminal.
+        crate::aio_core::make_terminal_safe(&mut v);
+        Ok(v)
     }
 
     pub fn api_get_bytes(&self, path: &str) -> Result<Vec<u8>, String> {

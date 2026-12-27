@@ -16,6 +16,60 @@ use std::time::{Duration, Instant};
 
 use crate::platform::Platform;
 
+/// Text from the network, made safe to put on a terminal. A message, name or title holding
+/// ESC or another control character reached the screen as is: `ESC ] 2 ; … BEL` retitled
+/// the window, CSI sequences recoloured or moved text, and OSC 52 can set the clipboard in
+/// some terminals. Controls (C0 but newline, DEL, C1) become U+FFFD, a tab a space, a
+/// carriage return nothing; bidirectional overrides and isolates, which reorder what
+/// follows them on screen, are dropped.
+pub fn terminal_safe(s: &str) -> std::borrow::Cow<'_, str> {
+    fn unsafe_char(c: char) -> bool {
+        (c.is_control() && c != '\n')
+            || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+    }
+    if !s.chars().any(unsafe_char) {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    std::borrow::Cow::Owned(
+        s.chars()
+            .filter_map(|c| match c {
+                '\t' => Some(' '),
+                '\r' => None,
+                '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' => None,
+                c if c.is_control() && c != '\n' => Some('\u{FFFD}'),
+                c => Some(c),
+            })
+            .collect(),
+    )
+}
+
+/// `terminal_safe` on every string (and object key) of a JSON value from the network.
+pub fn make_terminal_safe(v: &mut serde_json::Value) {
+    match v {
+        serde_json::Value::String(s) => {
+            if let std::borrow::Cow::Owned(clean) = terminal_safe(s) {
+                *s = clean;
+            }
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(make_terminal_safe),
+        serde_json::Value::Object(map) => {
+            if map
+                .keys()
+                .any(|k| matches!(terminal_safe(k), std::borrow::Cow::Owned(_)))
+            {
+                let old = std::mem::take(map);
+                for (k, mut val) in old {
+                    make_terminal_safe(&mut val);
+                    map.insert(terminal_safe(&k).into_owned(), val);
+                }
+            } else {
+                map.values_mut().for_each(make_terminal_safe);
+            }
+        }
+        _ => {}
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct AccountId(pub String);
 
@@ -1120,6 +1174,30 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn network_text_cannot_drive_the_terminal() {
+        let hostile =
+            "a\u{1b}]2;PWNED\u{7}b \u{1b}[31mred\u{1b}[0m\u{9b}2J\u{7f}\r\ttab\u{202e}cba";
+        let clean = terminal_safe(hostile);
+        assert!(
+            !clean.chars().any(|c| c.is_control() && c != '\n'),
+            "{clean:?}"
+        );
+        assert_eq!(
+            clean,
+            "a\u{fffd}]2;PWNED\u{fffd}b \u{fffd}[31mred\u{fffd}[0m\u{fffd}2J\u{fffd} tabcba"
+        );
+        // Ordinary text, Vietnamese, emoji and line breaks are left alone, without copying.
+        let fine = "chào cả nhà 👋\nhẹn gặp";
+        assert!(matches!(terminal_safe(fine), std::borrow::Cow::Borrowed(_)));
+        let mut v = serde_json::json!({"t":"x\u{1b}[2J","a":[{"name":"\u{7}L"}],"k\u{1b}":1,"n":5});
+        make_terminal_safe(&mut v);
+        assert_eq!(
+            v,
+            serde_json::json!({"t":"x\u{fffd}[2J","a":[{"name":"\u{fffd}L"}],"k\u{fffd}":1,"n":5})
+        );
+    }
+
     use super::*;
 
     fn acc() -> AccountId {

@@ -2066,6 +2066,7 @@ fn last_log_line(text: &str) -> Option<String> {
     let line = line
         .strip_prefix("aio-messenger-connector: ")
         .unwrap_or(line);
+    let line = crate::aio_core::terminal_safe(line);
     let mut out: String = line.chars().take(120).collect();
     if line.chars().count() > 120 {
         out.push('…');
