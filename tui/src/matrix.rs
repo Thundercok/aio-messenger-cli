@@ -839,8 +839,9 @@ fn render_bmp_halfblocks(bmp: &[u8]) -> Option<Vec<Line<'static>>> {
     let height = h_raw.unsigned_abs() as usize;
     let top_down = h_raw < 0;
     let bytes_pp = bpp / 8;
-    let stride = (width * bytes_pp).div_ceil(4) * 4;
-    if bmp.len() < off + stride * height {
+    // Sizes come from the file: checked, so a forged header cannot wrap past the length test.
+    let stride = width.checked_mul(bytes_pp)?.div_ceil(4).checked_mul(4)?;
+    if bmp.len() < off.checked_add(stride.checked_mul(height)?)? {
         return None;
     }
 
@@ -974,6 +975,17 @@ fn thumb_lines(session: &SessionContext, tag: &str, bytes: Vec<u8>) -> Option<Ve
 
 #[cfg(test)]
 mod file_tests {
+    #[test]
+    fn a_bmp_header_with_huge_sizes_is_refused_not_trusted() {
+        let mut bmp = vec![0u8; 64];
+        bmp[0..2].copy_from_slice(b"BM");
+        bmp[10..14].copy_from_slice(&54u32.to_le_bytes());
+        bmp[18..22].copy_from_slice(&i32::MAX.to_le_bytes());
+        bmp[22..26].copy_from_slice(&i32::MIN.to_le_bytes());
+        bmp[28..30].copy_from_slice(&32u16.to_le_bytes());
+        assert!(super::render_bmp_halfblocks(&bmp).is_none());
+    }
+
     use super::as_file_path;
 
     #[test]
