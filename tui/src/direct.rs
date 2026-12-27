@@ -1059,6 +1059,17 @@ pub fn media_file_name(dir: &std::path::Path, name: &str) -> PathBuf {
     path
 }
 
+/// The HTTP client for attachment links: through HTTPS_PROXY / ALL_PROXY when set, as the
+/// connector's own requests go (it reached Messenger while downloads failed to connect), and
+/// never redirected to plain http.
+pub fn media_agent(timeout: Duration) -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .try_proxy_from_env(true)
+        .https_only(true)
+        .timeout(timeout)
+        .build()
+}
+
 /// Downloads an attachment to `~/Downloads/messenger` and returns where it went. Runs on
 /// the caller's thread.
 pub fn fetch_media(url: &str, name: &str) -> Result<PathBuf, String> {
@@ -1066,8 +1077,8 @@ pub fn fetch_media(url: &str, name: &str) -> Result<PathBuf, String> {
     if !allowed_media_url(url) {
         return Err("not an https link".into());
     }
-    let resp = ureq::get(url)
-        .timeout(Duration::from_secs(60))
+    let resp = media_agent(Duration::from_secs(60))
+        .get(url)
         .call()
         .map_err(|e| match e {
             ureq::Error::Status(code, _) => {
@@ -1097,6 +1108,43 @@ pub fn fetch_media(url: &str, name: &str) -> Result<PathBuf, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn downloads_go_through_the_proxy_the_environment_names() {
+        use std::io::{BufRead, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let proxy = std::thread::spawn(move || {
+            // A download that skips the proxy never connects here: give up after 5 s.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let stream = loop {
+                match listener.accept() {
+                    Ok((s, _)) => break s,
+                    Err(_) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(20))
+                    }
+                    Err(_) => return String::new(),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            let mut first = String::new();
+            std::io::BufReader::new(&stream)
+                .read_line(&mut first)
+                .unwrap();
+            let _ = (&stream).write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+            first
+        });
+        std::env::set_var("HTTPS_PROXY", format!("http://127.0.0.1:{port}"));
+        let got = fetch_media("https://cdn.example.invalid/a.jpg", "a.jpg");
+        std::env::remove_var("HTTPS_PROXY");
+        assert!(got.is_err());
+        let first = proxy.join().unwrap();
+        assert!(
+            first.starts_with("CONNECT cdn.example.invalid:443"),
+            "{first}"
+        );
+    }
+
     #[test]
     fn switches_take_the_usual_spellings() {
         for off in ["0", "false", "FALSE", "no", "Off", " off "] {

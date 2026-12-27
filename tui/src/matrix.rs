@@ -908,8 +908,8 @@ pub fn spawn_fetch_url_thumb(session: Arc<SessionContext>, url: String, tx: Send
         if session.is_shutdown() || !crate::direct::allowed_media_url(&url) {
             return;
         }
-        let Ok(resp) = ureq::get(&url)
-            .timeout(std::time::Duration::from_secs(30))
+        let Ok(resp) = crate::direct::media_agent(std::time::Duration::from_secs(30))
+            .get(&url)
             .call()
         else {
             return;
