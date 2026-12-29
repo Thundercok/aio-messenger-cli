@@ -39,7 +39,7 @@ AIO closes stdin and kills the process 2 s after `shutdown` if it has not exited
 | `status` | `status` (`connecting`, `connected`, `reconnecting`, `auth_expired`, `disconnected`, `failed`), `attempt`, `detail` (optional, never secret) |
 | `conversations` | `conversations`: the full list, replacing what AIO had |
 | `conversation_updated` | `conversation`: one entry, merged |
-| `history` | `conversation`, `messages` (oldest first), `reached_start` |
+| `history` | `conversation`, `messages` (oldest first; more than `limit` when the oldest shares its time with older ones, so a page never splits such a run), `reached_start` |
 | `received` | `message`: live, including the echo of our own send |
 | `send_confirmed` | `conversation`, `local`, `id` (server id), `ts_ms` |
 | `send_failed` | `conversation`, `local`, `error` |

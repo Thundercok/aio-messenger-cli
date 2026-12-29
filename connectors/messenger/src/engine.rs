@@ -908,7 +908,12 @@ impl Engine {
         }
         msgs.sort_by(|a, b| (a.ts_ms, &a.id).cmp(&(b.ts_ms, &b.id)));
         msgs.dedup_by(|a, b| a.id == b.id);
-        let skip = msgs.len().saturating_sub(f.req.limit);
+        // Never cut inside a run of same-time messages: the next page is asked for before
+        // this one's oldest time (exclusive) and would skip the rest of the run.
+        let mut skip = msgs.len().saturating_sub(f.req.limit);
+        while skip > 0 && msgs[skip - 1].ts_ms == msgs[skip].ts_ms {
+            skip -= 1;
+        }
         let messages: Vec<_> = msgs.into_iter().skip(skip).collect();
         // An older page that came back empty is the start of the conversation. A guess, not
         // something the protocol states.
@@ -973,6 +978,38 @@ mod tests {
             database: 1,
             steps: steps(calls),
         }
+    }
+
+    #[test]
+    fn a_history_page_does_not_split_messages_that_share_a_millisecond() {
+        // The next page is asked for before this page's oldest time (exclusive): cutting
+        // inside a same-time run would lose the older part of it for good.
+        let (mut e, now) = engine();
+        e.on_command(
+            WireCommand::LoadHistory {
+                conversation: "222".into(),
+                before_ms: None,
+                limit: 2,
+            },
+            now,
+            TS * 1000,
+        );
+        e.on_event(
+            sync(vec![
+                message("222", "mid.1", "200", TS - 20, Some("a")),
+                message("222", "mid.2", "200", TS - 20, Some("b")),
+                message("222", "mid.3", "200", TS - 1, Some("c")),
+                message("222", "mid.0", "200", TS - 40, Some("older")),
+            ]),
+            now,
+            TS,
+        );
+        let out = e.on_event(Event::TaskDone, now, TS);
+        let WireEvent::History { messages, .. } = &out.events[0] else {
+            panic!("{:?}", out.events)
+        };
+        let ids: Vec<_> = messages.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["mid.1", "mid.2", "mid.3"]);
     }
 
     #[test]
