@@ -1103,6 +1103,30 @@ pub fn runs_when_opened(path: &std::path::Path) -> bool {
         .is_some_and(|e| RUNS_WHEN_OPENED.contains(&e.to_ascii_lowercase().as_str()))
 }
 
+/// The `com.apple.quarantine` value a browser puts on what it downloads ("downloaded from the
+/// internet", by this app, at `unix_secs`), so Finder and Gatekeeper ask before a saved
+/// attachment from a stranger runs.
+pub fn quarantine_value(unix_secs: u64) -> String {
+    format!("0083;{unix_secs:08x};AIO Messenger;")
+}
+
+/// Marks a saved attachment as downloaded from the internet. macOS only; best effort.
+pub fn mark_downloaded(path: &std::path::Path) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let _ = std::process::Command::new("xattr")
+        .args(["-w", "com.apple.quarantine", &quarantine_value(secs)])
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
 /// The HTTP client for attachment links: through HTTPS_PROXY / ALL_PROXY when set, as the
 /// connector's own requests go (it reached Messenger while downloads failed to connect), and
 /// never redirected to plain http.
@@ -1147,6 +1171,7 @@ pub fn fetch_media(url: &str, name: &str) -> Result<PathBuf, String> {
         .open(&dest)
         .and_then(|mut f| io::Write::write_all(&mut f, &bytes))
         .map_err(|e| format!("write: {e}"))?;
+    mark_downloaded(&dest);
     Ok(dest)
 }
 
@@ -1187,6 +1212,15 @@ mod tests {
             first.starts_with("CONNECT cdn.example.invalid:443"),
             "{first}"
         );
+    }
+
+    #[test]
+    fn saved_attachments_carry_the_downloaded_from_the_internet_mark() {
+        assert_eq!(
+            quarantine_value(0x6790_0000),
+            "0083;67900000;AIO Messenger;"
+        );
+        assert_eq!(quarantine_value(5), "0083;00000005;AIO Messenger;");
     }
 
     #[test]

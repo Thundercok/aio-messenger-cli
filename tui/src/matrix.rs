@@ -802,6 +802,7 @@ pub fn spawn_fetch_media(
                     let _ = tx.send(UiEvent::Error(format!("write: {e}")));
                     return;
                 }
+                crate::direct::mark_downloaded(&dest);
                 if then_open && crate::direct::runs_when_opened(&dest) {
                     let _ = tx.send(UiEvent::Status(format!(
                         "Saved {}, not opened: this kind of file runs a program; open it \
