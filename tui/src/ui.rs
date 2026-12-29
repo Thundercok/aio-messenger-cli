@@ -760,6 +760,23 @@ impl Drop for TermRestore {
 /// ^Z: give the terminal back and stop, as a shell job does, until `fg`. Raw mode turns ^Z
 /// into a key, so it did nothing. The whole process group stops, the connector included,
 /// so the shell sees the job as stopped; on `fg` the terminal is set up again.
+/// Whether a ^Z stop can be undone: this process leads its own process group, as a shell
+/// with job control starts each job. Started by a script or `sh -c` without job control, it
+/// shares its parent's group, and stopping that group would leave nothing to run `fg`.
+fn job_control_here() -> bool {
+    let pid = std::process::id();
+    std::process::Command::new("ps")
+        .args(["-o", "pgid=", "-p", &pid.to_string()])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        == Some(pid)
+}
+
+const NO_JOB_CONTROL: &str =
+    "^Z needs a shell with job control (this was started by a script): not suspended";
+
 fn suspend_to_shell(alt_screen: bool) -> io::Result<()> {
     let mut out = io::stdout();
     execute!(out, DisableBracketedPaste, DisableFocusChange)?;
@@ -947,6 +964,10 @@ pub fn run_inline(app: &mut App) -> io::Result<UiExit> {
                     break UiExit::SwitchMode;
                 }
                 if key.code == KeyCode::Char('z') && ctrl {
+                    if !job_control_here() {
+                        app.status = NO_JOB_CONTROL.into();
+                        continue;
+                    }
                     terminal.clear()?;
                     suspend_to_shell(false)?;
                     terminal = new_inline_terminal(app.inline_lines)?;
@@ -1492,6 +1513,10 @@ pub fn run_fullscreen(app: &mut App) -> io::Result<UiExit> {
                     continue;
                 }
                 if key.code == KeyCode::Char('z') && ctrl {
+                    if !job_control_here() {
+                        app.status = NO_JOB_CONTROL.into();
+                        continue;
+                    }
                     suspend_to_shell(true)?;
                     terminal.clear()?;
                     continue;
