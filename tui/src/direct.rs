@@ -210,6 +210,25 @@ fn log_sink() -> Stdio {
         .unwrap_or_else(|_| Stdio::null())
 }
 
+/// The connector drops a command line over 1 MiB (`docs/connector-protocol.md`) without an
+/// answer. Room is left for the ids around the text.
+const MAX_COMMAND_LINE: usize = 1024 * 1024;
+
+/// Whether `text`, escaped as JSON, fits in one command line.
+fn text_fits(text: &str) -> bool {
+    wire_len(text) + 4096 <= MAX_COMMAND_LINE
+}
+
+/// Bytes of `text` once escaped as a JSON string.
+fn wire_len(text: &str) -> usize {
+    serde_json::to_string(text).map_or(usize::MAX, |t| t.len())
+}
+
+fn too_long(text: &str) -> String {
+    let mb = wire_len(text) as f64 / (1024.0 * 1024.0);
+    format!("message too long to send ({mb:.1} MB); split it into parts under about 1 MB")
+}
+
 impl Direct {
     /// Starts the connector. `program` and `args` must not carry secrets.
     pub fn start(program: &str, args: &[String]) -> io::Result<Self> {
@@ -619,6 +638,9 @@ impl Direct {
         if text.is_empty() {
             return Err("nothing to change it to".into());
         }
+        if !text_fits(text) {
+            return Err(too_long(text));
+        }
         let m = self.target(id, Target::MyNewest)?;
         let (message, preview) = (m.id.clone(), preview(m));
         self.act(Command::Edit {
@@ -704,6 +726,9 @@ impl Direct {
         let text = text.trim().to_owned();
         if text.is_empty() {
             return Err("nothing to send".into());
+        }
+        if !text_fits(&text) {
+            return Err(too_long(&text));
         }
         let me = Participant {
             id: ME.into(),
@@ -1345,6 +1370,33 @@ mod tests {
 
     fn ev(tx: &mpsc::Sender<Timed>, e: ConnectorEvent) {
         tx.send((Instant::now(), HostEvent::Event(e))).unwrap();
+    }
+
+    /// The connector drops a command line over 1 MiB without answering, so such a send
+    /// stayed "sending" forever. It is refused here, before it is shown as pending.
+    #[test]
+    fn a_message_too_long_for_the_protocol_is_refused_not_left_pending() {
+        let (tx, mut d) = feed();
+        hello(&tx);
+        ev(
+            &tx,
+            ConnectorEvent::Conversations {
+                account: AccountId("100".into()),
+                conversations: vec![conv("1", Capabilities::FULL)],
+            },
+        );
+        d.poll();
+        let id = ConversationId("1".into());
+        // Escaping counts: 600k quotes are 1.2 MB on the wire.
+        let quotes = "\"".repeat(600_000);
+        for text in ["ở".repeat(400_000), quotes] {
+            let err = d.send_text(&id, text.clone()).unwrap_err();
+            assert!(err.contains("too long"), "{err}");
+            assert!(d.store.messages(&id).is_empty(), "nothing shown as sent");
+            let err = d.edit_last(&id, &text).unwrap_err();
+            assert!(err.contains("too long"), "{err}");
+        }
+        assert!(text_fits("ở".repeat(300_000).as_str()));
     }
 
     #[test]
